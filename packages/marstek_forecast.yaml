@@ -109,6 +109,14 @@ template:
       \ = [chg_w - 52, 0] | max %} {% set free_cap = (chg_net / 1000) * (free_h * 60 - 2) / 60 * 20 %}\
       \ {% set free_pts = ([0, free_cap - room] | max) if free_ok else 0 %}\n{% set target_soc = t_raw\
       \ - free_pts %} {{ [([target_soc, morning_floor_soc] | max), 100] | min | round(0) | int }}"
+  # With two batteries the secondary only takes what the coming day's solar will not fill, up to half.
+  - name: Marstek Secondary Night Target
+    default_entity_id: sensor.marstek_secondary_night_target
+    unique_id: marstek_secondary_night_target
+    unit_of_measurement: '%'
+    state: >-
+      {% set gain = states('sensor.marstek_expected_battery_gain') | float(0) %}
+      {{ [0, [50, 100 - gain * 20] | min] | max | round(0) | int }}
   - name: Solar Before Free Window
     unique_id: solar_before_free_window
     unit_of_measurement: kWh

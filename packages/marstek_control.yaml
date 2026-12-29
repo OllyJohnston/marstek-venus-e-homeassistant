@@ -12,7 +12,7 @@ input_boolean:
 input_number:
   marstek_discharging_charging_power:
     min: -600.0
-    max: 1200.0
+    max: 1600.0
     step: 10.0
     unit_of_measurement: W
     name: Marstek Target Power (W)

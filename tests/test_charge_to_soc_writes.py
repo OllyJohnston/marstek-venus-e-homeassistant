@@ -9,8 +9,12 @@ import sys
 import yaml
 
 REGISTER = '_charge_to_soc'
-# Battery A by name: the only unit anything here writes to.
-RESTORE_GUARD = {'condition': 'numeric_state', 'entity_id': 'number.marstek_venus_modbus_charge_to_soc', 'below': 100}
+# "Only if it is below 100": for Battery A by name, or for whichever unit a repeat is handling.
+RESTORE_GUARDS = [
+    [{'condition': 'numeric_state', 'entity_id': 'number.marstek_venus_modbus_charge_to_soc', 'below': 100}],
+    [{'condition': 'template',
+      'value_template': "{{ states('number.' ~ repeat.item.unit ~ '_charge_to_soc') | float(100) < 100 }}"}],
+]
 
 
 def target(step):
@@ -26,7 +30,7 @@ def sequences(node, guarded=False):
             yield from sequences(item, guarded)
     elif isinstance(node, dict):
         for key, value in node.items():
-            inner = guarded or (key == 'then' and node.get('if') == [RESTORE_GUARD])
+            inner = guarded or (key == 'then' and node.get('if') in RESTORE_GUARDS)
             yield from sequences(value, inner)
 
 

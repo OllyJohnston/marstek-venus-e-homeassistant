@@ -1,31 +1,60 @@
 # Cheap-rate charge at the lowest power that reaches the target in time.
 # Paste into a new automation (Edit in YAML).
 alias: 'Marstek: Overnight TOU Charge'
-description: Cheap-rate charge at the lowest power that reaches the target in time.
+description: >-
+  Cheap-rate charge at the lowest power that reaches the target in time. One battery charges to the
+  overnight target. With two, the primary charges to 100% and holds to balance, the secondary charges to
+  its own smaller target, and their setpoints together stay within the circuit limit.
 triggers:
 - trigger: time
   at: 00:32:00
   id: check_loop
 - trigger: state
-  entity_id: sensor.marstek_overnight_target_soc
+  entity_id:
+  - sensor.marstek_overnight_target_soc
+  - sensor.marstek_secondary_night_target
+  - sensor.marstek_charge_limit
+  - sensor.garage_marstek_battery_b_charge_limit
   id: check_loop
 - trigger: time_pattern
   minutes: /10
   id: check_loop
+# One battery: it has reached the overnight target.
 - trigger: template
-  value_template: "{{ states('sensor.marstek_venus_modbus_battery_soc') | float(0) >= \n   states('sensor.marstek_overnight_target_soc')\
-    \ | float(100) }}"
+  value_template: >-
+    {% set p = states('sensor.marstek_primary') %}
+    {{ p == states('sensor.marstek_secondary')
+       and states('sensor.' ~ p ~ '_battery_soc') | float(0)
+           >= states('sensor.marstek_overnight_target_soc') | float(100) }}
   id: target_reached
+# Two batteries: the secondary has reached its own target.
+- trigger: template
+  value_template: >-
+    {% set p = states('sensor.marstek_primary') %}
+    {% set s = states('sensor.marstek_secondary') %}
+    {{ p != s and states('sensor.' ~ s ~ '_battery_soc') | float(0)
+       >= states('sensor.marstek_secondary_night_target') | float(100) }}
+  id: secondary_reached
 - trigger: time
   at: 05:28:00
   id: safety_cutoff
 - trigger: time
   at: 05:30:07
   id: ceiling_restore
+variables:
+  units:
+  - marstek_venus_modbus
+  - garage_marstek_battery_b
+  charge_limit_sensors:
+    marstek_venus_modbus: sensor.marstek_charge_limit
+    garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
+  # Both units' charge setpoints together, and one unit on its own.
+  circuit_limit_w: 1600
+  unit_limit_w: 1100
+  primary: "{{ states('sensor.marstek_primary') }}"
+  secondary: "{{ states('sensor.marstek_secondary') }}"
+  paired: '{{ primary in units and secondary in units and primary != secondary }}'
 conditions:
-- condition: state
-  entity_id: switch.marstek_venus_modbus_rs485_control_mode
-  state: 'on'
 - condition: or
   conditions:
   - condition: time
@@ -33,201 +62,297 @@ conditions:
     before: 05:28:30
   - condition: trigger
     id: ceiling_restore
-- condition: or
-  conditions:
-  - condition: template
-    value_template: |-
-      {{ states('sensor.marstek_venus_modbus_battery_soc') not in ['unknown', 'unavailable'] and
-         states('sensor.marstek_overnight_target_soc') not in ['unknown', 'unavailable'] and
-         states('select.marstek_venus_modbus_force_mode') not in ['unknown', 'unavailable'] and
-         states('number.marstek_venus_modbus_charge_to_soc') not in ['unknown', 'unavailable'] }}
-  - condition: trigger
-    id: safety_cutoff
+# Both roles reading the second battery means the picker is mid-change.
+- condition: template
+  value_template: "{{ trigger.id == 'safety_cutoff' or not (primary == units[1] and secondary == units[1]) }}"
 actions:
 - variables:
-    current_soc: '{{ states(''sensor.marstek_venus_modbus_battery_soc'') | float(0) }}'
-    target_soc: '{{ states(''sensor.marstek_overnight_target_soc'') | float(100) }}'
-    cur_force_mode: '{{ states(''select.marstek_venus_modbus_force_mode'') | lower }}'
-    in_cheap_window: '{{ today_at(''00:32'') <= now() < today_at(''05:28'') }}'
-    hours_left: '{{ [((today_at(''04:15'' if target_soc >= 100 else ''05:15'') - now()).total_seconds()
-      / 3600) | round(3), 0.15] | max }}'
-    pts_needed: '{{ [[target_soc - current_soc, 0] | max, 100] | min }}'
-    dyn_w: '{% set raw = ((pts_needed / hours_left) * 50) + 108 %} {% set wanted = [[(((raw / 10) | round(0))
-      * 10), 400] | max, states(''number.marstek_venus_modbus_max_charge_power'') | float(1100)] | min
-      %} {{ [wanted, states(''sensor.marstek_charge_limit'') | float(400)] | min | int }}'
-- choose:
-  - conditions:
-    - condition: trigger
-      id: safety_cutoff
+    in_cheap_window: "{{ today_at('00:32') <= now() < today_at('05:28') }}"
+    # One entry for each battery that charges tonight, the secondary first so that it has made
+    # room on the circuit before the primary's rate goes up.
+    plan: >-
+      {% set ns = namespace(plan=[], primary_claim=0) %}
+      {% for unit in ([primary, secondary] if paired else [units[0]]) %}
+        {% set second = paired and unit == secondary %}
+        {% set full = paired and not second %}
+        {% set goal = 'sensor.marstek_secondary_night_target' if second else 'sensor.marstek_overnight_target_soc' %}
+        {% set target = 100 if full else states(goal) | float(100) %}
+        {% set soc = states('sensor.' ~ unit ~ '_battery_soc') | float(0) %}
+        {% set usable = is_state('switch.' ~ unit ~ '_rs485_control_mode', 'on')
+             and (trigger.id == 'safety_cutoff'
+                  or (has_value('sensor.' ~ unit ~ '_battery_soc')
+                      and has_value('select.' ~ unit ~ '_force_mode')
+                      and has_value('number.' ~ unit ~ '_charge_to_soc')
+                      and (full or has_value(goal)))) %}
+        {% set hours = [((today_at('04:15' if target >= 100 else '05:15') - now()).total_seconds() / 3600) | round(3), 0.15] | max %}
+        {% set raw = (([[target - soc, 0] | max, 100] | min / hours) * 50) + 108 %}
+        {% set wanted = [[((raw / 10) | round(0)) * 10, 400] | max,
+                         states('number.' ~ unit ~ '_max_charge_power') | float(1100)] | min %}
+        {% set own = [wanted, states(charge_limit_sensors[unit]) | float(400), unit_limit_w] | min | int %}
+        {% set room = circuit_limit_w - ns.primary_claim if second else circuit_limit_w %}
+        {# A primary that cannot be read may still be charging flat out. #}
+        {% if not second %}
+          {% set ns.primary_claim = [own, states('number.' ~ unit ~ '_set_charge_power') | float(0) | int] | max
+                                    if usable else unit_limit_w %}
+        {% endif %}
+        {% set ns.plan = [{'unit': unit,
+                           'other': units[1] if unit == units[0] else units[0],
+                           'target': target,
+                           'ceiling': 100 if paired else target | int(100),
+                           'watts': [own, room] | min,
+                           'room': room,
+                           'hold_full': full,
+                           'reached_id': 'secondary_reached' if second else 'target_reached',
+                           'usable': usable}] + ns.plan %}
+      {% endfor %}
+      {{ ns.plan }}
+    # Batteries to stop first: one outside tonight's plan that is holding a command, and with two,
+    # one still discharging.
+    to_stop: >-
+      {% set ns = namespace(out=[]) %}
+      {% set planned = [primary, secondary] if paired else [units[0]] %}
+      {% if trigger.id != 'ceiling_restore' %}
+        {% for unit in units if is_state('switch.' ~ unit ~ '_rs485_control_mode', 'on')
+                             and has_value('select.' ~ unit ~ '_force_mode') %}
+          {% set mode = states('select.' ~ unit ~ '_force_mode') | lower %}
+          {% if unit in planned %}
+            {% if paired and in_cheap_window and mode == 'discharge' %}
+              {% set ns.out = ns.out + [unit] %}
+            {% endif %}
+          {% elif mode != 'standby'
+                  or states('number.' ~ unit ~ '_set_charge_power') | float(0) > 0
+                  or states('number.' ~ unit ~ '_set_discharge_power') | float(0) > 0 %}
+            {% set ns.out = ns.out + [unit] %}
+          {% endif %}
+        {% endfor %}
+      {% endif %}
+      {{ ns.out }}
+- repeat:
+    for_each: '{{ to_stop }}'
     sequence:
     - action: number.set_value
       target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
+        entity_id: number.{{ repeat.item }}_set_charge_power
       data:
         value: 0
+      continue_on_error: true
     - action: number.set_value
       target:
-        entity_id: number.marstek_venus_modbus_set_discharge_power
+        entity_id: number.{{ repeat.item }}_set_discharge_power
       data:
         value: 0
-    - action: input_number.set_value
-      target:
-        entity_id: input_number.marstek_discharging_charging_power
-      data:
-        value: 0
+      continue_on_error: true
     - delay:
         seconds: 1
     - action: select.select_option
       target:
-        entity_id: select.marstek_venus_modbus_force_mode
+        entity_id: select.{{ repeat.item }}_force_mode
       data:
         option: standby
-  - conditions:
-    - condition: trigger
-      id: ceiling_restore
-    sequence:
-    - if:
-      - condition: numeric_state
-        entity_id: number.marstek_venus_modbus_charge_to_soc
-        below: 100
-      then:
-      - action: number.set_value
-        target:
-          entity_id: number.marstek_venus_modbus_charge_to_soc
-        data:
-          value: 100
-      - delay:
-          seconds: 1
-      - action: select.select_option
-        target:
-          entity_id: select.marstek_venus_modbus_force_mode
-        data:
-          option: standby
-  - conditions:
-    - condition: template
-      value_template: '{{ target_soc < 100 }}'
-    - condition: or
-      conditions:
-      - condition: trigger
-        id: target_reached
-      - condition: template
-        value_template: '{{ in_cheap_window and current_soc >= target_soc and cur_force_mode != ''standby''
-          }}'
-    sequence:
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
-      data:
-        value: 0
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_discharge_power
-      data:
-        value: 0
-    - action: input_number.set_value
-      target:
-        entity_id: input_number.marstek_discharging_charging_power
-      data:
-        value: 0
-    - delay:
-        seconds: 1
-    - action: select.select_option
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: standby
-  - conditions:
-    - condition: template
-      value_template: |-
-        {{ in_cheap_window and cur_force_mode != 'charge' and (
-             target_soc >= 100 or
-             current_soc <= (target_soc - 2) or
-             (current_soc < target_soc and now() < today_at('01:00'))
-           ) }}
-    sequence:
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_charge_to_soc
-      data:
-        value: '{{ target_soc | int(100) }}'
-    - delay:
-        seconds: 1
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_discharge_power
-      data:
-        value: 0
-    - delay:
-        seconds: 1
-    - action: select.select_option
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: charge
-    - delay:
-        seconds: 1
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
-      data:
-        value: '{{ dyn_w }}'
-    - action: input_number.set_value
-      target:
-        entity_id: input_number.marstek_discharging_charging_power
-      data:
-        value: '{{ dyn_w }}'
       continue_on_error: true
-  - conditions:
-    - condition: template
-      value_template: |-
-        {{ in_cheap_window and cur_force_mode == 'charge' and
-           (states('number.marstek_venus_modbus_charge_to_soc') | int(0))
-           != (target_soc | int(0)) }}
+- if:
+  - condition: template
+    value_template: '{{ to_stop | count > 0 }}'
+  then:
+  - delay:
+      seconds: 1
+- repeat:
+    for_each: "{{ plan | selectattr('usable') | list }}"
     sequence:
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_charge_to_soc
-      data:
-        value: '{{ target_soc | int(100) }}'
-    - delay:
-        seconds: 1
-    - action: select.select_option
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: charge
-    - delay:
-        seconds: 1
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
-      data:
-        value: '{{ dyn_w }}'
-    - action: input_number.set_value
-      target:
-        entity_id: input_number.marstek_discharging_charging_power
-      data:
-        value: '{{ dyn_w }}'
-      continue_on_error: true
-  - conditions:
-    - condition: template
-      value_template: |-
-        {{ in_cheap_window and cur_force_mode == 'charge' and
-           current_soc < target_soc and
-           (((states('number.marstek_venus_modbus_set_charge_power')
-              | float(0)) - dyn_w) | abs) >= 60 }}
-    sequence:
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
-      data:
-        value: '{{ dyn_w }}'
-    - action: input_number.set_value
-      target:
-        entity_id: input_number.marstek_discharging_charging_power
-      data:
-        value: '{{ dyn_w }}'
+    - variables:
+        unit: '{{ repeat.item.unit }}'
+        soc: "{{ states('sensor.' ~ unit ~ '_battery_soc') | float(0) }}"
+        mode: "{{ states('select.' ~ unit ~ '_force_mode') | lower }}"
+        setpoint: "{{ states('number.' ~ unit ~ '_set_charge_power') | float(0) }}"
+        # What the other unit is drawing now, read again here in case it refused to come down.
+        other_w: >-
+          {{ states('number.' ~ repeat.item.other ~ '_set_charge_power') | float(0) | int
+             if paired and is_state('switch.' ~ repeat.item.other ~ '_rs485_control_mode', 'on')
+                and states('select.' ~ repeat.item.other ~ '_force_mode') | lower == 'charge'
+             else 0 }}
+        watts: '{{ [repeat.item.watts, [circuit_limit_w - other_w, 0] | max] | min }}'
+    - choose:
+      - conditions:
+        - condition: trigger
+          id: safety_cutoff
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_charge_power
+          data:
+            value: 0
+          continue_on_error: true
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_discharge_power
+          data:
+            value: 0
+          continue_on_error: true
+        - action: input_number.set_value
+          target:
+            entity_id: input_number.marstek_discharging_charging_power
+          data:
+            value: '{{ other_w }}'
+          continue_on_error: true
+        - delay:
+            seconds: 1
+        - action: select.select_option
+          target:
+            entity_id: select.{{ unit }}_force_mode
+          data:
+            option: standby
+          continue_on_error: true
+      - conditions:
+        - condition: trigger
+          id: ceiling_restore
+        sequence:
+        - if:
+          - condition: template
+            value_template: "{{ states('number.' ~ repeat.item.unit ~ '_charge_to_soc') | float(100) < 100 }}"
+          then:
+          - action: number.set_value
+            target:
+              entity_id: number.{{ unit }}_charge_to_soc
+            data:
+              value: 100
+          - delay:
+              seconds: 1
+          - action: select.select_option
+            target:
+              entity_id: select.{{ unit }}_force_mode
+            data:
+              option: standby
+      # At a target below 100 %: stop.
+      - conditions:
+        - condition: template
+          value_template: >-
+            {{ repeat.item.target < 100 and soc >= repeat.item.target
+               and (trigger.id == repeat.item.reached_id or (in_cheap_window and mode != 'standby')) }}
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_charge_power
+          data:
+            value: 0
+          continue_on_error: true
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_discharge_power
+          data:
+            value: 0
+          continue_on_error: true
+        - action: input_number.set_value
+          target:
+            entity_id: input_number.marstek_discharging_charging_power
+          data:
+            value: '{{ other_w }}'
+          continue_on_error: true
+        - delay:
+            seconds: 1
+        - action: select.select_option
+          target:
+            entity_id: select.{{ unit }}_force_mode
+          data:
+            option: standby
+          continue_on_error: true
+      # Start, or resume, unless the other battery is still discharging.
+      - conditions:
+        - condition: template
+          value_template: >-
+            {{ in_cheap_window and mode != 'charge' and (
+                 repeat.item.target >= 100 or soc <= repeat.item.target - 2
+                 or (soc < repeat.item.target and now() < today_at('01:00')))
+               and not (paired
+                        and is_state('switch.' ~ repeat.item.other ~ '_rs485_control_mode', 'on')
+                        and states('select.' ~ repeat.item.other ~ '_force_mode') | lower == 'discharge') }}
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_charge_to_soc
+          data:
+            value: '{{ repeat.item.ceiling }}'
+        - delay:
+            seconds: 1
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_discharge_power
+          data:
+            value: 0
+        - delay:
+            seconds: 1
+        - action: select.select_option
+          target:
+            entity_id: select.{{ unit }}_force_mode
+          data:
+            option: charge
+        - delay:
+            seconds: 1
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_charge_power
+          data:
+            value: '{{ watts }}'
+        - action: input_number.set_value
+          target:
+            entity_id: input_number.marstek_discharging_charging_power
+          data:
+            value: '{{ watts + other_w }}'
+          continue_on_error: true
+      - conditions:
+        - condition: template
+          value_template: >-
+            {{ in_cheap_window and mode == 'charge'
+               and states('number.' ~ repeat.item.unit ~ '_charge_to_soc') | int(0) != repeat.item.ceiling }}
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_charge_to_soc
+          data:
+            value: '{{ repeat.item.ceiling }}'
+        - delay:
+            seconds: 1
+        - action: select.select_option
+          target:
+            entity_id: select.{{ unit }}_force_mode
+          data:
+            option: charge
+        - delay:
+            seconds: 1
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_charge_power
+          data:
+            value: '{{ watts }}'
+        - action: input_number.set_value
+          target:
+            entity_id: input_number.marstek_discharging_charging_power
+          data:
+            value: '{{ watts + other_w }}'
+          continue_on_error: true
+      # Follow the rate. A full primary drops to the floor and stays in charge mode to balance.
+      - conditions:
+        - condition: template
+          value_template: >-
+            {{ in_cheap_window and mode == 'charge'
+               and (soc < repeat.item.target or repeat.item.hold_full)
+               and ((setpoint - watts) | abs >= 60 or setpoint > repeat.item.room
+                    or setpoint + other_w > circuit_limit_w) }}
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.{{ unit }}_set_charge_power
+          data:
+            value: '{{ watts }}'
+        - action: input_number.set_value
+          target:
+            entity_id: input_number.marstek_discharging_charging_power
+          data:
+            value: '{{ watts + other_w }}'
+          continue_on_error: true
+      # A refused write ends this battery's turn, not the other's.
       continue_on_error: true
 trace:
   stored_traces: 50
-mode: single
+# Queued so that the 05:28 cutoff is not lost behind a run still in progress.
+mode: queued
+max_exceeded: silent

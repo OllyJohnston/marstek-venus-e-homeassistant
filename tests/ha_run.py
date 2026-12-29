@@ -18,6 +18,8 @@ def render(value, ctx):
 
 def holds(cond, ctx):
     kind = cond['condition']
+    if kind == 'or':
+        return any(holds(c, ctx) for c in cond['conditions'])
     if kind == 'trigger':
         ids = cond['id'] if isinstance(cond['id'], list) else [cond['id']]
         return ctx['trigger'].get('id') in ids
@@ -43,34 +45,44 @@ def holds(cond, ctx):
 
 def execute(steps, ctx, calls, refuse):
     for step in steps:
-        if 'variables' in step:
-            for key, value in step['variables'].items():
-                ctx[key] = render(value, ctx)
-        elif 'if' in step:
-            met = all(holds(c, ctx) for c in step['if'])
-            execute(step['then'] if met else step.get('else', []), ctx, calls, refuse)
-        elif 'choose' in step:
-            for branch in step['choose']:
-                if all(holds(c, ctx) for c in branch['conditions']):
-                    execute(branch['sequence'], ctx, calls, refuse)
-                    break
-            else:
-                execute(step.get('default', []), ctx, calls, refuse)
-        elif 'repeat' in step:
-            for item in render(step['repeat']['for_each'], ctx):
-                execute(step['repeat']['sequence'], dict(ctx, repeat={'item': item}), calls, refuse)
-        elif 'wait_template' in step:
-            if render(step['wait_template'], ctx) is not True:
-                raise Waiting(step['wait_template'])
-        elif 'delay' in step:
-            if ctx.get('keep_delays'):
-                calls.append(('delay', None, step['delay']))
+        try:
+            perform(step, ctx, calls, refuse)
+        except Refused:
+            if not step.get('continue_on_error'):
+                raise
+
+
+def perform(step, ctx, calls, refuse):
+    if 'variables' in step:
+        for key, value in step['variables'].items():
+            ctx[key] = render(value, ctx)
+    elif 'if' in step:
+        met = all(holds(c, ctx) for c in step['if'])
+        execute(step['then'] if met else step.get('else', []), ctx, calls, refuse)
+    elif 'choose' in step:
+        for branch in step['choose']:
+            if all(holds(c, ctx) for c in branch['conditions']):
+                execute(branch['sequence'], ctx, calls, refuse)
+                break
         else:
-            target = render(step.get('target', {}).get('entity_id'), ctx)
-            data = {k: render(v, ctx) for k, v in step.get('data', {}).items()}
-            calls.append((step['action'], target, data))
-            if target in refuse and not step.get('continue_on_error'):
-                raise Refused(target)
+            execute(step.get('default', []), ctx, calls, refuse)
+    elif 'repeat' in step:
+        for item in render(step['repeat']['for_each'], ctx):
+            execute(step['repeat']['sequence'], dict(ctx, repeat={'item': item}), calls, refuse)
+    elif 'wait_template' in step:
+        if render(step['wait_template'], ctx) is not True:
+            raise Waiting(step['wait_template'])
+    elif 'delay' in step:
+        if ctx.get('keep_delays'):
+            calls.append(('delay', None, step['delay']))
+    else:
+        target = render(step.get('target', {}).get('entity_id'), ctx)
+        data = {k: render(v, ctx) for k, v in step.get('data', {}).items()}
+        calls.append((step['action'], target, data))
+        if target in refuse:
+            raise Refused(target)
+        if 'on_call' in ctx:
+            ctx['on_call'](step['action'], target, data)
 
 
 def context(automation, states, now=None, ages=None):
@@ -81,17 +93,21 @@ def context(automation, states, now=None, ages=None):
     return ctx
 
 
-def allowed(automation, states, now=None, ages=None):
+def allowed(automation, states, now=None, ages=None, **trigger):
     """Whether the automation's conditions let a run start."""
     ctx = context(automation, states, now, ages)
+    ctx['trigger'] = trigger
     return all(holds(c, ctx) for c in automation.get('conditions', []))
 
 
-def run(automation, states, refuse=(), now=None, fields=None, ages=None, delays=False, **trigger):
+def run(automation, states, refuse=(), now=None, fields=None, ages=None, delays=False, on_call=None, **trigger):
     """The service calls one automation or script run makes, as (action, target entity, data)."""
     ctx = context(automation, states, now, ages)
     ctx['trigger'] = trigger
     ctx['keep_delays'] = delays
+    if on_call:
+        # writes show up in the states that later steps of the same run read
+        ctx['on_call'] = lambda action, target, data: on_call(ctx['states'], action, target, data)
     ctx.update(fields or {})
     calls = []
     try:
