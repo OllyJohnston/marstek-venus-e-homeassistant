@@ -24,9 +24,11 @@ Automations that run one Marstek Venus E 3.0 (5.12 kWh) over Modbus, with a chea
 
 `prerequisites.txt` lists every entity the files expect you to have already.
 
-## Connect the battery by cable, not WiFi
+## Connect through the Modbus port, not the Venus WiFi
 
-Run an Ethernet cable from the RJ45 Modbus port on the Venus E 3.0 to your router or a network switch. Home Assistant then talks to it with Modbus TCP, and no adapter is needed.
+Run an Ethernet cable from the RJ45 Modbus port on the Venus E 3.0 to your network. Home Assistant then talks to it with Modbus TCP.
+
+If you can run the cable to your router or a network switch, do that. If you can't, a WiFi extender with an Ethernet port can carry the connection. I use a [TP-Link RE330](https://www.tp-link.com/uk/home-networking/range-extender/re330/) (AC1200): set it to range extender mode, join it to your WiFi, and plug the battery's cable into its Ethernet port.
 
 A common mistake is to connect over WiFi and use the local API the Venus offers there. That API is buggy, and nothing in this repo works with it.
 
