@@ -203,6 +203,12 @@ actions:
         entity_id: number.marstek_venus_modbus_set_charge_power
       data:
         value: '{{ dyn_w }}'
+    - action: input_number.set_value
+      target:
+        entity_id: input_number.marstek_discharging_charging_power
+      data:
+        value: '{{ dyn_w }}'
+      continue_on_error: true
   - conditions:
     - condition: template
       value_template: |-
