@@ -1,42 +1,57 @@
-# Cuts the charge power when the cells are cold or hot.
+# Cuts a battery's charge power when its cells are cold or hot.
 # Paste into a new automation (Edit in YAML).
 alias: 'Marstek Safety: Charge Limit'
-description: Cuts the charge power when the cells are cold or hot.
+description: 'Backstop for each battery''s charge limit sensor (0 W below 0 °C or overheating,
+  400 W from 0 to 5 °C, else 1100 W): lowers that battery''s charge power whenever it is set
+  above the limit. Notifies only once a lower limit has held for 2 minutes, so sensors
+  still loading after a restart stay quiet.'
 triggers:
 - trigger: state
-  entity_id: sensor.marstek_charge_limit
+  entity_id:
+  - sensor.marstek_charge_limit
+  - sensor.garage_marstek_battery_b_charge_limit
   id: limit_changed
 - trigger: state
-  entity_id: number.marstek_venus_modbus_set_charge_power
+  entity_id:
+  - number.marstek_venus_modbus_set_charge_power
+  - number.garage_marstek_battery_b_set_charge_power
   id: power_set
 - trigger: state
-  entity_id: sensor.marstek_charge_limit
+  entity_id:
+  - sensor.marstek_charge_limit
+  - sensor.garage_marstek_battery_b_charge_limit
   for: 00:02:00
   id: limit_held
 actions:
+- variables:
+    unit: "{{ 'garage_marstek_battery_b' if 'garage_marstek_battery_b_' in trigger.entity_id | default('') else 'marstek_venus_modbus' }}"
+    battery: "{{ 'B' if unit == 'garage_marstek_battery_b' else 'A' }}"
+    power: number.{{ unit }}_set_charge_power
+    limit: "{{ 'sensor.garage_marstek_battery_b_charge_limit' if unit == 'garage_marstek_battery_b' else 'sensor.marstek_charge_limit' }}"
+# Template conditions, because numeric_state cannot take a variable entity ID.
 - if:
-  - condition: numeric_state
-    entity_id: number.marstek_venus_modbus_set_charge_power
-    above: sensor.marstek_charge_limit
+  - condition: template
+    value_template: >-
+      {{ is_number(states(power)) and is_number(states(limit))
+         and states(power) | float > states(limit) | float }}
   then:
   - action: number.set_value
     target:
-      entity_id: number.marstek_venus_modbus_set_charge_power
+      entity_id: '{{ power }}'
     data:
-      value: '{{ states(''sensor.marstek_charge_limit'') | int(400) }}'
+      value: '{{ states(limit) | int(400) }}'
 - if:
   - condition: trigger
     id: limit_held
-  - condition: numeric_state
-    entity_id: sensor.marstek_charge_limit
-    below: 1100
+  - condition: template
+    value_template: '{{ is_number(states(limit)) and states(limit) | float < 1100 }}'
   then:
   - action: persistent_notification.create
     data:
-      notification_id: marstek_charge_limit
-      title: Marstek charging limited
-      message: Charging is limited to {{ states('sensor.marstek_charge_limit') }} W. Cells {{ states('sensor.marstek_venus_modbus_min_cell_temperature')
-        }} to {{ states('sensor.marstek_venus_modbus_max_cell_temperature') }} °C, internal {{ states('sensor.marstek_venus_modbus_internal_temperature')
-        }} °C.
-mode: queued
-max: 5
+      notification_id: "{{ 'garage_marstek_battery_b_charge_limit' if battery == 'B' else 'marstek_charge_limit' }}"
+      title: Marstek Battery {{ battery }} charging limited
+      message: >-
+        Charging is limited to {{ states(limit) }} W. Cells {{ states('sensor.' ~ unit ~ '_min_cell_temperature') }}
+        to {{ states('sensor.' ~ unit ~ '_max_cell_temperature') }} °C, internal
+        {{ states('sensor.' ~ unit ~ '_internal_temperature') }} °C.
+mode: parallel

@@ -36,10 +36,6 @@ def render(now, **vals):
     S = ha_stub.build_state(values)
     ctx = ha_stub.make_ctx(S, now)
 
-    def today_at(t):
-        hh, mm = (int(x) for x in str(t).split(':'))
-        return now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    ctx['today_at'] = today_at
     errors = []
     for k, v in vars_block.items():
         if not isinstance(v, str):

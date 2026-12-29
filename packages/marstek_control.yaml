@@ -53,6 +53,15 @@ template:
       %}{% set inv = states(''sensor.marstek_venus_modbus_internal_temperature'') %}{% if not (is_number(lo)
       and is_number(hi) and is_number(inv)) %}400{% elif lo|float < 0 or hi|float > 48 or inv|float >
       65 %}0{% elif lo|float < 5 %}400{% else %}1100{% endif %}'
+  - name: Marstek Battery B charge limit
+    default_entity_id: sensor.garage_marstek_battery_b_charge_limit
+    unique_id: garage_marstek_battery_b_charge_limit
+    unit_of_measurement: W
+    device_class: power
+    state: '{% set lo = states(''sensor.garage_marstek_battery_b_min_cell_temperature'') %}{% set hi = states(''sensor.garage_marstek_battery_b_max_cell_temperature'')
+      %}{% set inv = states(''sensor.garage_marstek_battery_b_internal_temperature'') %}{% if not (is_number(lo)
+      and is_number(hi) and is_number(inv)) %}400{% elif lo|float < 0 or hi|float > 48 or inv|float >
+      65 %}0{% elif lo|float < 5 %}400{% else %}1100{% endif %}'
 - binary_sensor:
   - name: Marstek Meter Healthy
     unique_id: marstek_meter_healthy

@@ -7,13 +7,13 @@ raw, doc, actions = ha.load_spec(P)
 vars_block = actions[0]['variables']
 OLD = 'was_charging_recently | bool %}'
 NEW = 'was_charging_recently | bool and (grid_w | float(0)) <= 30 %}'
-BASE = {'sensor.day_type_today': 'Office', 'sensor.day_type_tomorrow': 'Office', 'sensor.marstek_grid_w': '127', 'sensor.marstek_venus_modbus_battery_soc': '60', 'number.marstek_venus_modbus_charge_to_soc': '100', 'number.marstek_venus_modbus_max_discharge_power': '600', 'number.marstek_venus_modbus_set_charge_power': '0', 'number.marstek_venus_modbus_set_discharge_power': '0', 'sensor.marstek_venus_modbus_inverter_state': 'Standby', 'select.marstek_venus_modbus_force_mode': 'standby', 'sensor.marstek_expected_battery_gain': '3', 'sensor.adjusted_today_solar': '3', 'sensor.adjusted_tomorrow_solar': '3', 'sun.sun': 'above_horizon'}
+BASE = {'sensor.day_type_today': 'Office', 'sensor.day_type_tomorrow': 'Office', 'sensor.marstek_grid_w': '127', 'sensor.marstek_venus_modbus_battery_soc': '60', 'number.marstek_venus_modbus_charge_to_soc': '100', 'number.marstek_venus_modbus_max_discharge_power': '600', 'number.marstek_venus_modbus_max_charge_power': '1100', 'sensor.marstek_charge_limit': '1100', 'number.marstek_venus_modbus_set_charge_power': '0', 'number.marstek_venus_modbus_set_discharge_power': '0', 'sensor.marstek_venus_modbus_inverter_state': 'Standby', 'select.marstek_venus_modbus_force_mode': 'standby', 'sensor.marstek_expected_battery_gain': '3', 'sensor.adjusted_today_solar': '3', 'sensor.adjusted_tomorrow_solar': '3', 'sun.sun': 'above_horizon'}
 RECENT = {'number.marstek_venus_modbus_set_charge_power': 20, 'number.marstek_venus_modbus_set_discharge_power': 200, 'sensor.marstek_venus_modbus_inverter_state': 10}
 STALE = {'number.marstek_venus_modbus_set_charge_power': 200, 'number.marstek_venus_modbus_set_discharge_power': 20, 'sensor.marstek_venus_modbus_inverter_state': 10}
 fails = []
 
 def at(hour):
-    return _dt.datetime(2026, 9, 18, hour, 0, tzinfo=_dt.timezone.utc)
+    return _dt.datetime(2026, 9, 18, hour, 0, tzinfo=ha.LDN)
 
 def render(vb, values, ages, hour, template_key='wake_dis_threshold'):
     S = ha.build_state(values, ages)

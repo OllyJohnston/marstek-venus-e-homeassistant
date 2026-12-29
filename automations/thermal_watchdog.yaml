@@ -1,13 +1,17 @@
-# Stops the battery if temperatures leave safe limits.
+# Stops a battery if its temperatures leave safe limits.
 # Paste into a new automation (Edit in YAML).
 alias: 'Marstek Safety: Thermal & Hardware Watchdog'
-description: Stops the battery if temperatures leave safe limits.
+description: Stops whichever battery has temperatures outside safe limits.
 triggers:
-- entity_id: sensor.marstek_venus_modbus_max_cell_temperature
+- entity_id:
+  - sensor.marstek_venus_modbus_max_cell_temperature
+  - sensor.garage_marstek_battery_b_max_cell_temperature
   above: 48
   id: cell_hot
   trigger: numeric_state
-- entity_id: sensor.marstek_venus_modbus_internal_temperature
+- entity_id:
+  - sensor.marstek_venus_modbus_internal_temperature
+  - sensor.garage_marstek_battery_b_internal_temperature
   above: 65
   id: inverter_hot
   trigger: numeric_state
@@ -19,26 +23,33 @@ actions:
       - cell_hot
       - inverter_hot
     sequence:
+    - variables:
+        unit: "{{ 'garage_marstek_battery_b' if 'garage_marstek_battery_b_' in trigger.entity_id else 'marstek_venus_modbus' }}"
+        battery: "{{ 'B' if unit == 'garage_marstek_battery_b' else 'A' }}"
     - target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
+        entity_id: number.{{ unit }}_set_charge_power
       data:
         value: 0
       action: number.set_value
+      continue_on_error: true
     - target:
-        entity_id: number.marstek_venus_modbus_set_discharge_power
+        entity_id: number.{{ unit }}_set_discharge_power
       data:
         value: 0
       action: number.set_value
+      continue_on_error: true
     - target:
-        entity_id: select.marstek_venus_modbus_force_mode
+        entity_id: select.{{ unit }}_force_mode
       data:
         option: standby
       action: select.select_option
+      continue_on_error: true
     - target:
-        entity_id: switch.marstek_venus_modbus_rs485_control_mode
+        entity_id: switch.{{ unit }}_rs485_control_mode
       action: switch.turn_off
+      continue_on_error: true
     - data:
-        title: Marstek Thermal Warning
+        title: 'Marstek Thermal Warning: Battery {{ battery }}'
         message: Battery/Inverter temperature high. Control loop disabled and placed in standby.
       action: notify.persistent_notification
-mode: single
+mode: parallel

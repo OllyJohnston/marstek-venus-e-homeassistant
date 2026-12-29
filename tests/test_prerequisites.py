@@ -21,11 +21,16 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
+# <domain>.{{ unit }}_<name> stands for one entity on each battery.
+UNITS = ("marstek_venus_modbus", "garage_marstek_battery_b")
+TEMPLATED = re.compile(rf"\b({DOMAINS})\.(?:\{{\{{ unit \}}\}}|' ~ unit ~ ')_([a-z0-9_]+)")
+
 created, used = set(), set()
 for path in ROOT.glob("*/*.yaml"):
     text = path.read_text(encoding="utf-8")
     used |= {m.group(0) for m in re.finditer(rf"\b(?:{DOMAINS})\.[a-z0-9_]+", text)
              if m.group(0).split(".")[1] not in SERVICES}
+    used |= {f"{domain}.{unit}_{name}" for domain, name in TEMPLATED.findall(text) for unit in UNITS}
     doc = yaml.load(text, Loader=Loader)
     if path.parent.name == "automations":
         created.add("automation." + slug(doc["alias"]))

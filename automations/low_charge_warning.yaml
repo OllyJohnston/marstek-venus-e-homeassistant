@@ -1,0 +1,22 @@
+# Warns if a battery drifts below its discharge floor. It writes nothing to the battery.
+# Paste into a new automation (Edit in YAML).
+alias: Marstek Low Charge Warning
+description: 'Warns when a battery drops below 10 %. The units stop discharging themselves at 12.00%,
+  so this means one is not being recharged. Writes nothing to either battery.'
+triggers:
+- entity_id:
+  - sensor.marstek_venus_modbus_battery_soc
+  - sensor.garage_marstek_battery_b_battery_soc
+  below: 10
+  trigger: numeric_state
+actions:
+- variables:
+    battery: "{{ 'B' if 'garage_marstek_battery_b_' in trigger.entity_id | default('') else 'A' }}"
+- action: persistent_notification.create
+  data:
+    notification_id: marstek_low_charge_{{ battery | lower }}
+    title: Marstek Battery {{ battery }} charge is low
+    message: >-
+      Battery {{ battery }} is at {{ states(trigger.entity_id) }} %, under its 12.00% discharge floor.
+      Check that it is being recharged.
+mode: parallel
