@@ -44,7 +44,9 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
 ## Second battery (in progress on this branch)
 
-So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery` and `modbus_recovery_b`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. `overnight_charge` is written for both and likewise only tested in simulation (see below). `free_power_hour` is written for both too, also only tested in simulation (see Free-electricity window). There is no failover yet, so leave the picker on **A only**.
+So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, `modbus_recovery_b` and `circuit_backstop`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. `overnight_charge` is written for both and likewise only tested in simulation (see below). `free_power_hour` is written for both too, also only tested in simulation (see Free-electricity window). There is no failover yet, so leave the picker on **A only**.
+
+`circuit_backstop` is for two batteries on one circuit: if together they draw more than 1600 W it cuts the one that is not primary, then the primary, and says so in a notification. A battery that drops offline while charging is assumed to draw 1100 W until it is back. It relies on the two `charge claim` sensors in `packages/marstek_control.yaml`. It has only been tested in simulation, and it is a software check, not a substitute for suitable wiring.
 
 `input_select.marstek_primary_override` picks which battery is primary, through `sensor.marstek_primary` and `sensor.marstek_secondary`: **A only** (the default, both roles on the first battery), **A**, **B**, or **Auto**, which swaps them daily at 00:31. `demand_following` reads them, and on **A only** it also stops the second battery if it finds it holding a command.
 
@@ -80,7 +82,7 @@ Add the second battery as another entry of the integration. The automations expe
    Also enable any entity in `prerequisites.txt` that your integrations leave disabled.
 4. Restart, then create each automation: new automation, three-dot menu, **Edit in YAML**, paste. Keep the alias, because other automations refer to the entity IDs made from it.
 5. Create the two scripts in `scripts/`, with the IDs `marstek_battery_startup` and `marstek_manual_100_calibration_charge_start`. With one battery, delete the second action from `startup_limits` and skip `modbus_recovery_b`.
-6. Enable the safety automations first (`low_charge_warning`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, and `modbus_recovery_b` if you have a second battery), then the rest.
+6. Enable the safety automations first (`low_charge_warning`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, and `modbus_recovery_b` and `circuit_backstop` if you have a second battery), then the rest.
 7. Run **Marstek Enable RS485 Control + Device Limits** once by hand (or restart again). Until it has run, RS485 control may be off and nothing will happen.
 
 ## Change these for your home
