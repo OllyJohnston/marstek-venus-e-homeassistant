@@ -86,6 +86,8 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 | Panel output factor and inverter limit | 0.771, 800 W | Solar Hourly sensors |
 | Morning shading | release time for each month | Solar Hourly sensors |
 
+**Raising the charge limit?** There are two maximums. The integration has its own max charge power setting, and the helper `input_number.marstek_discharging_charging_power` (in `packages/marstek_control.yaml`) accepts -600 to 1200 W. Home Assistant refuses a value outside that range, so raise the helper too.
+
 The free-window part of the overnight target assumes the window ends at 15:00.
 
 The shading table and the drain figures were measured on one roof and one house. Yours will differ, so treat the overnight target as a starting point.
