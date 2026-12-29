@@ -1,0 +1,494 @@
+# Solar forecast chain and overnight target. Contains site-specific numbers: see README.
+template:
+- trigger:
+  - trigger: time_pattern
+    minutes: /30
+  - trigger: homeassistant
+    event: start
+  - trigger: event
+    event_type: event_template_reloaded
+  actions:
+  - action: calendar.get_events
+    target:
+      entity_id: calendar.day_planner
+    data:
+      start_date_time: '{{ today_at(''00:00'') }}'
+      end_date_time: '{{ today_at(''23:59'') + timedelta(days=1) }}'
+    response_variable: cal_events
+  sensor:
+  - name: Day Type Today
+    unique_id: day_type_today_resolved
+    state: |-
+      {% set raw_events = (cal_events.get('calendar.day_planner') | default({'events': []}, true)).events | default([], true) %} {% set today_str = now().strftime('%Y-%m-%d') %} {% set today_events = raw_events | selectattr('start', 'defined') | selectattr('start', 'search', today_str) | list %} {% set day = now().weekday() %} {% if today_events | selectattr('summary', 'search', 'Holiday', ignorecase=true) | list | count > 0 %}
+        Holiday
+      {% elif today_events | selectattr('summary', 'search', 'Office', ignorecase=true) | list | count > 0 %}
+        Office
+      {% elif day == 5 %}
+        Saturday
+      {% elif day == 6 %}
+        Sunday
+      {% else %}
+        Home
+      {% endif %}
+  - name: Day Type Tomorrow
+    unique_id: day_type_tomorrow_resolved
+    state: |-
+      {% set raw_events = (cal_events.get('calendar.day_planner') | default({'events': []}, true)).events | default([], true) %} {% set tomorrow_str = (now() + timedelta(days=1)).strftime('%Y-%m-%d') %} {% set tmr_events = raw_events | selectattr('start', 'defined') | selectattr('start', 'search', tomorrow_str) | list %} {% set tmr_day = (now() + timedelta(days=1)).weekday() %} {% if tmr_events | selectattr('summary', 'search', 'Holiday', ignorecase=true) | list | count > 0 %}
+        Holiday
+      {% elif tmr_events | selectattr('summary', 'search', 'Office', ignorecase=true) | list | count > 0 %}
+        Office
+      {% elif tmr_day == 5 %}
+        Saturday
+      {% elif tmr_day == 6 %}
+        Sunday
+      {% else %}
+        Home
+      {% endif %}
+- sensor:
+  - name: Marstek Expected Battery Gain
+    unique_id: marstek_expected_battery_gain
+    unit_of_measurement: kWh
+    state: |-
+      {% set is_pre_gen = now().hour < 17 %} {% set today_type = states('sensor.day_type_today') %} {% set tomorrow_type = states('sensor.day_type_tomorrow') %} {% set target_day_type = today_type if is_pre_gen else tomorrow_type %}
+       {% set forecast = states('sensor.adjusted_today_solar' if is_pre_gen else 'sensor.adjusted_tomorrow_solar') | float(0) %}
+      {% if target_day_type in ['Holiday', 'Saturday'] %}
+        {% set offset = 1.8 %}
+      {% elif target_day_type == 'Sunday' %}
+        {% if tomorrow_type == 'Office' %}
+          {% set offset = 1.36 %}
+        {% else %}
+          {% set offset = 1.8 %}
+        {% endif %}
+      {% elif target_day_type == 'Office' %}
+        {% set offset = 0.86 %}
+      {% elif target_day_type == 'Home' %}
+        {% set offset = 1.75 %}
+      {% else %}
+        {% set offset = 1.8 %}
+      {% endif %}
+       {{ [0, (forecast - offset) * 0.90] | max | round(2) }}
+  - name: Marstek Overnight Target SoC
+    unique_id: marstek_overnight_target_soc
+    unit_of_measurement: '%'
+    state: "{% set exp_gain = states('sensor.marstek_expected_battery_gain') | float(0) %} {% set is_pre_gen\
+      \ = now().hour < 17 %} {% set today_type = states('sensor.day_type_today') %} {% set tomorrow_type\
+      \ = states('sensor.day_type_tomorrow') %}\n {% set target_day = today_type if is_pre_gen else tomorrow_type\
+      \ %}\n{% if target_day == 'Office' %}\n  {% set drain_kwh = 0.63 %}\n{% elif target_day == 'Sunday'\
+      \ %}\n  {% if tomorrow_type == 'Office' %}\n    {% set drain_kwh = 0.87 %}\n  {% else %}\n    {%\
+      \ set drain_kwh = 1.01 %}\n  {% endif %}\n{% elif target_day in ['Saturday', 'Holiday'] %}\n  {%\
+      \ set drain_kwh = 1.01 %}\n{% else %}\n  {% set drain_kwh = 1.04 %}\n{% endif %}\n{% set design_end_summer\
+      \ = 88 %} {% set design_end_winter = 100 %} {% set tgt_date = now() if is_pre_gen else now() + timedelta(days=1)\
+      \ %} {% set tgt_md = (tgt_date.month, tgt_date.day) %} {% set is_winter = tgt_md >= (10, 15) or\
+      \ tgt_md <= (2, 25) %} {% set design_end_soc = design_end_winter if is_winter else design_end_summer\
+      \ %}\n{% set morning_floor_soc = 40 %}\n{% set spread_k = 0.27 %} {% set spread_ref = 0.75 %} {%\
+      \ set om_entities = ['sensor.solar_today_hourly_om',\n                      'sensor.solar_today_hourly_om_icon',\n\
+      \                      'sensor.solar_today_hourly_om_arome',\n                      'sensor.solar_today_hourly_om_ecmwf',\n\
+      \                      'sensor.solar_today_hourly_om_arpege',\n                      'sensor.solar_today_hourly_om_gfs',\n\
+      \                      'sensor.solar_today_hourly_om_knmi',\n                      'sensor.solar_today_hourly_om_dmi']\
+      \ %}\n{% set nsv = namespace(v=[]) %} {% for e in om_entities %}\n  {% set sv = states(e) | float(0)\
+      \ %}\n  {% if sv > 0 %}{% set nsv.v = nsv.v + [sv] %}{% endif %}\n{% endfor %} {% if is_pre_gen\
+      \ and (nsv.v | count) >= 6 %}\n  {% set spread = (nsv.v | max) - (nsv.v | min) %}\n{% else %}\n\
+      \  {% set spread = spread_ref %}\n{% endif %} \n{% set bracket = [(spread - spread_ref) * spread_k,\
+      \ 0] | max %} {% set gain_used = [0, (exp_gain | float(0)) - bracket] | max %}\n {% set net_kwh\
+      \ = gain_used - drain_kwh %}\n{% set free_slot = state_attr('input_datetime.marstek_free_power_start',\n\
+      \                              'timestamp') | float(0) %}\n{% set free_h = states('input_number.marstek_free_power_hours')\
+      \ | float(1) | int %} {% set free_h = 2 if free_h >= 2 else 1 %} {% set win_start = 15 - free_h\
+      \ %}\n{% if target_day == 'Office' %}\n  {% set win_drain = 22.3 if win_start == 13 else 25.6 %}\n\
+      {% elif target_day == 'Sunday' %}\n  {% if tomorrow_type == 'Office' %}\n    {% set win_drain =\
+      \ 27.6 if win_start == 13 else 33.1 %}\n  {% else %}\n    {% set win_drain = 34.0 if win_start ==\
+      \ 13 else 38.5 %}\n  {% endif %}\n{% elif target_day in ['Saturday', 'Holiday'] %}\n  {% set win_drain\
+      \ = 33.6 if win_start == 13 else 37.3 %}\n{% else %}\n  {% set win_drain = 34.4 if win_start ==\
+      \ 13 else 39.5 %}\n{% endif %}\n{% set tgt_midnight = today_at('00:00') if is_pre_gen\n        \
+      \              else today_at('00:00') + timedelta(days=1) %}\n{% set free_ok = is_state('input_boolean.marstek_free_power_armed',\
+      \ 'on')\n                  and free_slot > 0\n                  and free_slot >= now().timestamp()\n\
+      \                  and as_timestamp(tgt_midnight) <= free_slot\n                  and free_slot\
+      \ < as_timestamp(tgt_midnight + timedelta(days=1)) %}\n{% set t_raw = [[design_end_soc - (net_kwh\
+      \ * 20), morning_floor_soc] | max,\n                100] | min %}\n{% set solar_before = states('sensor.solar_before_free_window')\
+      \ | float(0) %} {% set room = [0, (100 - t_raw) + win_drain - (solar_before * 20)] | max %} \n{%\
+      \ set chg_w = states('number.marstek_venus_modbus_max_charge_power') | float(1100) %} {% set chg_net\
+      \ = [chg_w - 52, 0] | max %} {% set free_cap = (chg_net / 1000) * (free_h * 60 - 2) / 60 * 20 %}\
+      \ {% set free_pts = ([0, free_cap - room] | max) if free_ok else 0 %}\n{% set target_soc = t_raw\
+      \ - free_pts %} {{ [([target_soc, morning_floor_soc] | max), 100] | min | round(0) | int }}"
+  - name: Solar Before Free Window
+    unique_id: solar_before_free_window
+    unit_of_measurement: kWh
+    device_class: energy
+    state: |-
+      {% set h = states('input_number.marstek_free_power_hours') | float(1) | int %} {% set cut = 13 if (2 if h >= 2 else 1) == 2 else 14 %} {% set src = 'sensor.solcast_pv_forecast_forecast_today'
+                   if now().hour < 17
+                   else 'sensor.solcast_pv_forecast_forecast_tomorrow' %}
+      {% set ns = namespace(kwh = 0) %} {% set hourly = state_attr(src, 'detailedHourly') %} {% if hourly is iterable and hourly is not string and hourly | length > 0 %}
+        {% for period in hourly %}
+          {% set hr = as_timestamp(period.period_start, 0) | timestamp_custom('%H', true, 0) | int(0) %}
+          {% set kwh = [period.pv_estimate | float(0), 0.8] | min %}
+          {% set mo = (as_timestamp(period.period_start, 0)
+                       | timestamp_custom('%m', true, 0) | int(0)) - 1 %}
+          {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+          {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                            11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+          {% if hr >= 7 and hr < cut %}
+            {% set f0 = 0.40 if hr < release else 1.0 %}
+            {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+            {% set ns.kwh = ns.kwh + (kwh * ((f0 + f1) / 2.0)) %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.kwh | round(3) }}
+  - name: Solar Today Hourly OM
+    unique_id: solar_today_hourly_om
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_ukmo_seamless') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+  - name: Solar Today Hourly OM Icon
+    unique_id: solar_today_hourly_om_icon
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_icon_seamless') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+  - name: Solar Today Hourly OM Arome
+    unique_id: solar_today_hourly_om_arome
+    unit_of_measurement: kWh
+    state_class: measurement
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_meteofrance_arome_france') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+  - name: Solar Today Hourly OM ECMWF
+    unique_id: solar_today_hourly_om_ecmwf
+    unit_of_measurement: kWh
+    state_class: measurement
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_ecmwf_ifs025') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+  - name: Solar Today Hourly OM Arpege
+    unique_id: solar_today_hourly_om_arpege
+    unit_of_measurement: kWh
+    state_class: measurement
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_meteofrance_arpege_europe') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+  - name: Solar Today Hourly OM GFS
+    unique_id: solar_today_hourly_om_gfs
+    unit_of_measurement: kWh
+    state_class: measurement
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_gfs_seamless') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+  - name: Solar Today Hourly OM KNMI
+    unique_id: solar_today_hourly_om_knmi
+    unit_of_measurement: kWh
+    state_class: measurement
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_knmi_harmonie_arome_europe') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+  - name: Solar Today Hourly OM DMI
+    unique_id: solar_today_hourly_om_dmi
+    unit_of_measurement: kWh
+    state_class: measurement
+    state: |-
+      {% set ns = namespace(usable_kwh = 0) %} {% set times = state_attr('sensor.openmeteo_poa_hourly', 'time') %} {% set poa = state_attr('sensor.openmeteo_poa_hourly', 'global_tilted_irradiance_dmi_harmonie_arome_europe') %} {% set today = now().strftime('%Y-%m-%d') %} {% if times is iterable and times is not string and times | length > 0 %}
+        {% for t in times %}
+          {% if t[0:10] == today %}
+            {% set hr = t[11:13] | int(0) %}
+            {% set mo = (t[5:7] | int(0)) - 1 %}
+            {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+            {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                              11.85, 11.58, 11.13, 10.72, 9.48, 9.60][mo] + dst_fix %}
+            {% if hr >= 7 and hr < 20 %}
+              {% set f0 = 0.40 if hr < release else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < release else 1.0 %}
+              {% set f = (f0 + f1) / 2.0 %}
+              {% set j = [loop.index0 + 1, (poa | length) - 1] | min %}
+              {% set w = [poa[j] | float(0) * f * 0.771, 800] | min %}
+              {% set ns.usable_kwh = ns.usable_kwh + (w / 1000.0) %}
+            {% endif %}
+          {% endif %}
+        {% endfor %}
+      {% endif %} {{ ns.usable_kwh | round(2) }}
+- triggers:
+  - trigger: time_pattern
+    minutes: /20
+  - trigger: state
+    entity_id:
+    - sensor.solcast_pv_forecast_api_last_polled
+    - sensor.solcast_pv_forecast_forecast_today
+    - sensor.solcast_pv_forecast_forecast_tomorrow
+    - sensor.solar_tomorrow_om_median
+    - sensor.solar_today_hourly_om
+    - sensor.solar_today_hourly_om_icon
+    - sensor.solar_today_hourly_om_arome
+    - sensor.solar_today_hourly_om_ecmwf
+    - sensor.solar_today_hourly_om_arpege
+    - sensor.solar_today_hourly_om_gfs
+    - sensor.solar_today_hourly_om_knmi
+    - sensor.solar_today_hourly_om_dmi
+  - trigger: event
+    event_type: event_template_reloaded
+  sensor:
+  - name: Solar Today Hourly
+    unique_id: solar_today_hourly
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total
+    attributes:
+      source: '{% set hourly = state_attr(''sensor.solcast_pv_forecast_forecast_today'', ''detailedHourly'')
+        %} {{ ''solcast'' if (as_timestamp(states(''sensor.solcast_pv_forecast_api_last_polled''), 0)
+        | int(0)) > (now().timestamp() | int(0)) - 93600 else ''ensemble'' }}'
+    state: |-
+      {% set hourly = state_attr('sensor.solcast_pv_forecast_forecast_today', 'detailedHourly') %} {% set lu = states('sensor.solcast_pv_forecast_api_last_polled') %} {% set age = (now().timestamp() | int(0)) - (as_timestamp(lu, 0) | int(0)) %} {% set fresh = (hourly is iterable and hourly is not string
+                      and hourly | length > 0) and age < 93600 %}
+      {% if fresh %}
+        {% set ns = namespace(usable_kwh = 0) %}
+      {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                    11.85, 11.58, 11.13, 10.72, 9.48, 9.60] %}
+      {% for period in hourly %}
+        {% set hr = as_timestamp(period.period_start, 0) | timestamp_custom('%H', true, 0) | int(0) %}
+        {% set kwh = [period.pv_estimate | float(0), 0.8] | min %}
+        {% set mo = (as_timestamp(period.period_start, 0)
+                     | timestamp_custom('%m', true, 0) | int(0)) - 1 %}
+        {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+        {% if hr >= 7 and hr < 20 %}
+          {% set f0 = 0.40 if hr < (release[mo] + dst_fix) else 1.0 %}
+          {% set f1 = 0.40 if (hr + 1) < (release[mo] + dst_fix) else 1.0 %}
+          {% set ns.usable_kwh = ns.usable_kwh + (kwh * ((f0 + f1) / 2.0)) %}
+        {% endif %}
+      {% endfor %}
+        {{ ns.usable_kwh | round(2) }}
+      {% else %}
+        {% set nsv = namespace(v = []) %}
+        {% for e in ['sensor.solar_today_hourly_om', 'sensor.solar_today_hourly_om_icon',
+                 'sensor.solar_today_hourly_om_arome', 'sensor.solar_today_hourly_om_ecmwf',
+                 'sensor.solar_today_hourly_om_arpege', 'sensor.solar_today_hourly_om_gfs',
+                 'sensor.solar_today_hourly_om_knmi', 'sensor.solar_today_hourly_om_dmi'] %}
+          {% set sv = states(e) | float(0) %}
+          {% if sv > 0 %}{% set nsv.v = nsv.v + [sv] %}{% endif %}
+        {% endfor %}
+        {% if nsv.v | count >= 6 %}
+          {% set sv = nsv.v | sort %}
+          {{ (sv[((sv | count) / 2) | int] | float(0)) | round(2) }}
+        {% else %}0{% endif %}
+      {% endif %}
+  - name: Solar Tomorrow Hourly
+    unique_id: solar_tomorrow_hourly
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: total
+    attributes:
+      source: '{% set hourly = state_attr(''sensor.solcast_pv_forecast_forecast_tomorrow'', ''detailedHourly'')
+        %} {{ ''solcast'' if (as_timestamp(states(''sensor.solcast_pv_forecast_api_last_polled''), 0)
+        | int(0)) > (now().timestamp() | int(0)) - 93600 else ''ensemble'' }}'
+    state: |-
+      {% set hourly = state_attr('sensor.solcast_pv_forecast_forecast_tomorrow', 'detailedHourly') %} {% set lu = states('sensor.solcast_pv_forecast_api_last_polled') %} {% set age = (now().timestamp() | int(0)) - (as_timestamp(lu, 0) | int(0)) %} {% set fresh = (hourly is iterable and hourly is not string
+                      and hourly | length > 0) and age < 93600 %}
+      {% if fresh %}
+        {% set ns = namespace(usable_kwh = 0) %}
+      {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                    11.85, 11.58, 11.13, 10.72, 9.48, 9.60] %}
+      {% for period in hourly %}
+        {% set hr = as_timestamp(period.period_start, 0) | timestamp_custom('%H', true, 0) | int(0) %}
+        {% set kwh = [period.pv_estimate | float(0), 0.8] | min %}
+        {% set mo = (as_timestamp(period.period_start, 0)
+                     | timestamp_custom('%m', true, 0) | int(0)) - 1 %}
+        {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %}
+        {% if hr >= 7 and hr < 20 %}
+          {% set f0 = 0.40 if hr < (release[mo] + dst_fix) else 1.0 %}
+          {% set f1 = 0.40 if (hr + 1) < (release[mo] + dst_fix) else 1.0 %}
+          {% set ns.usable_kwh = ns.usable_kwh + (kwh * ((f0 + f1) / 2.0)) %}
+        {% endif %}
+      {% endfor %}
+        {{ ns.usable_kwh | round(2) }}
+      {% else %}
+        {{ states('sensor.solar_tomorrow_om_median') | float(0) }}
+      {% endif %}
+  - name: Solar Tomorrow OM Median
+    unique_id: solar_tomorrow_om_median
+    unit_of_measurement: kWh
+    device_class: energy
+    state_class: measurement
+    state: |-
+      {% set release = [9.92, 10.20, 10.35, 11.50, 11.68, 11.87,
+                    11.85, 11.58, 11.13, 10.72, 9.48, 9.60] %}
+      {% set mo = (as_timestamp(now(), 0) | timestamp_custom('%m', true, 0) | int(0)) - 1 %} {% set dst_fix = (1 if now().utcoffset().total_seconds() > 1800 else 0) - (1 if 3 <= mo <= 9 else 0) %} {% set base = 48 %} {% set nsm = namespace(v = []) %} {% for m in ['ukmo_seamless', 'icon_seamless', 'ecmwf_ifs025',
+                   'meteofrance_arpege_europe', 'meteofrance_arome_france',
+                   'gfs_seamless', 'knmi_harmonie_arome_europe',
+                   'dmi_harmonie_arome_europe'] %}
+        {% set poa = state_attr('sensor.openmeteo_poa_hourly',
+                                'global_tilted_irradiance_' ~ m) %}
+        {% if poa is iterable and poa is not string %}
+          {% set nsk = namespace(k = 0.0, n = 0) %}
+          {% for hr in range(7, 20) %}
+            {% set j = base + hr + 1 %}
+            {% if j < poa | length and poa[j] is not none %}
+              {% set f0 = 0.40 if hr < (release[mo] + dst_fix) else 1.0 %}
+              {% set f1 = 0.40 if (hr + 1) < (release[mo] + dst_fix) else 1.0 %}
+              {% set nsk.k = nsk.k + ([poa[j] | float(0) * ((f0 + f1) / 2.0) * 0.771, 800] | min) %}
+              {% set nsk.n = nsk.n + 1 %}
+            {% endif %}
+          {% endfor %}
+          {% if nsk.n > 0 %}{% set nsm.v = nsm.v + [nsk.k / 1000.0] %}{% endif %}
+        {% endif %}
+      {% endfor %} {% if nsm.v | count >= 6 %}
+        {% set sv = nsm.v | sort %}
+        {{ (sv[((sv | count) / 2) | int] | float(0)) | round(2) }}
+      {% else %}0{% endif %}
+- sensor:
+  - name: Adjusted Today Solar
+    default_entity_id: sensor.adjusted_today_solar
+    unique_id: adjusted_today_solar
+    unit_of_measurement: kWh
+    device_class: energy
+    state: '{{ states(''sensor.solar_today_hourly'') | float(0) }}'
+  - name: Adjusted Tomorrow Solar
+    default_entity_id: sensor.adjusted_tomorrow_solar
+    unique_id: adjusted_tomorrow_solar
+    unit_of_measurement: kWh
+    device_class: energy
+    state: '{{ states(''sensor.solar_tomorrow_hourly'') | float(0) }}'
+rest:
+- resource: !secret openmeteo_url
+  scan_interval: 01:00:00
+  sensor:
+  - name: OpenMeteo POA Hourly
+    unique_id: openmeteo_poa_hourly
+    unit_of_measurement: W/m²
+    device_class: irradiance
+    state_class: measurement
+    value_template: |-
+      {% set ns = namespace(v = 0) %} {% set want = now().strftime('%Y-%m-%dT%H:00') %} {% for ts in value_json.hourly.time %}
+        {% if ts == want %}
+          {% set ns.v = value_json.hourly.global_tilted_irradiance_ukmo_seamless[loop.index0] %}
+        {% endif %}
+      {% endfor %} {{ ns.v | float(0) }}
+    json_attributes_path: $.hourly
+    json_attributes:
+    - time
+    - global_tilted_irradiance_ukmo_seamless
+    - global_tilted_irradiance_icon_seamless
+    - global_tilted_irradiance_ecmwf_ifs025
+    - global_tilted_irradiance_meteofrance_arpege_europe
+    - global_tilted_irradiance_meteofrance_arome_france
+    - global_tilted_irradiance_gfs_seamless
+    - global_tilted_irradiance_knmi_harmonie_arome_europe
+    - global_tilted_irradiance_dmi_harmonie_arome_europe

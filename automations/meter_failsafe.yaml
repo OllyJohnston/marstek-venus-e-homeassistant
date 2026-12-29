@@ -1,0 +1,56 @@
+# Zeroes the battery if the grid meter stops reporting.
+# Paste into a new automation (Edit in YAML).
+alias: Marstek Meter Failsafe
+description: Zeroes the battery if the grid meter stops reporting.
+triggers:
+- trigger: state
+  entity_id: binary_sensor.marstek_meter_healthy
+  to: 'off'
+- trigger: time_pattern
+  minutes: /1
+conditions:
+- condition: state
+  entity_id: binary_sensor.marstek_meter_healthy
+  state: 'off'
+actions:
+- variables:
+    now_min: '{{ now().hour * 60 + now().minute }}'
+    tou_charging: |-
+      {{ 32 <= (now_min | int(0)) < 328
+         and is_state('select.marstek_venus_modbus_force_mode', 'charge') }}
+- action: number.set_value
+  target:
+    entity_id: number.marstek_venus_modbus_set_discharge_power
+  data:
+    value: 0
+- action: input_number.set_value
+  target:
+    entity_id: input_number.marstek_discharging_charging_power
+  data:
+    value: 0
+- choose:
+  - conditions:
+    - condition: template
+      value_template: '{{ not tou_charging }}'
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: 0
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: standby
+- action: persistent_notification.create
+  data:
+    notification_id: marstek_meter_failsafe
+    title: Marstek meter failsafe
+    message: Grid meter unhealthy (last voltage update more than 180 s ago, or a grid meter entity is
+      unavailable). Discharge stopped and the net target zeroed.{% if tou_charging %} Overnight TOU charge
+      left running.{% endif %} Recovers automatically after 60 s of good readings.
+mode: single
+max_exceeded: silent

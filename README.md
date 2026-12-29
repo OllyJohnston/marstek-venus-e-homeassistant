@@ -1,2 +1,97 @@
-# marstek-venus-e-homeassistant
-Home Assistant control for the Marstek Venus E 3.0: load following, solar charging and cheap-rate overnight charging over Modbus.
+# Marstek Venus E 3.0 control for Home Assistant (single battery)
+
+Automations that run one Marstek Venus E 3.0 (5.12 kWh) over Modbus, with a cheap overnight tariff and solar panels.
+
+> **This controls a real battery connected to the mains.** It is one household's setup, shared as is. Read each automation before you enable it, watch the first few days, and check that the power limits suit your wiring and grid approval.
+
+## What it does
+
+- Follows the house load from a grid meter, discharging up to 600 W and soaking up solar surplus.
+- Charges between 00:30 and 05:30 at the lowest power that reaches the target in time. At a 100 % target it aims to finish by 04:15 and stays in charge mode so the cells can balance.
+- Works out the overnight target from the solar forecast and the type of day.
+- Stops discharging at 12 %, limits charging when the cells are cold or hot, and stands the battery down if the meter stops reporting.
+- Optionally charges during a free-electricity window.
+
+## You need
+
+| Item | Used here |
+|---|---|
+| Home Assistant | 2026.12.2 |
+| Battery integration | [Marstek Venus Modbus](https://github.com/ViperRNMC/marstek_venus_modbus) 2026.11.4, with the default `marstek_venus_modbus` entity names |
+| Solar forecast | [Solcast PV Forecast](https://github.com/BJReplay/ha-solcast-solar) 4.7.0, plus [Open-Meteo](https://open-meteo.com) (no key needed) |
+| Grid meter | Anything giving import power, export power and voltage. I use a Sonoff energy monitor through [SonoffLAN](https://github.com/AlexxIT/SonoffLAN) |
+| Calendar | A local calendar called `calendar.day_planner` |
+
+`prerequisites.txt` lists every entity the files expect you to have already.
+
+## Folder layout
+
+| Folder | Contents |
+|---|---|
+| `packages/` | Helpers and template sensors, as Home Assistant packages |
+| `automations/` | One automation per file |
+| `scripts/` | The manual calibration charge |
+| `tests/` | Python checks that run the templates without Home Assistant |
+
+## Install
+
+1. Copy `packages/` into your config folder and add to `configuration.yaml`:
+
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+
+2. Copy the line from `secrets.yaml.example` into your `secrets.yaml` and set your latitude, longitude, roof tilt and azimuth.
+3. Point the meter names at your own entities. Search `packages/` and `automations/` for `sensor.grid_import_power`, `sensor.grid_export_power`, `sensor.grid_voltage` and `select.grid_meter_relay`. Your meter entities must behave like this:
+
+   - Import and export are both positive numbers in watts. `sensor.marstek_grid_w` (import minus export) must then be positive when you are importing. A reversed sign drives the battery the wrong way.
+   - The voltage sensor must update at least every 180 seconds, or the meter counts as dead and the battery stands down.
+   - `select.grid_meter_relay` must read `on`. If your meter has no such entity, delete that condition from `Marstek Meter Healthy` in `packages/marstek_control.yaml`, or the battery will never run.
+
+   Also enable any entity in `prerequisites.txt` that your integrations leave disabled.
+4. Restart, then create each automation: new automation, three-dot menu, **Edit in YAML**, paste. Keep the alias, because other automations refer to the entity IDs made from it.
+5. Create the script with the ID `marstek_manual_100_calibration_charge_start`.
+6. Enable the safety automations first (`soc_safety_shutdown`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`), then the rest.
+7. Run **Marstek Enable RS485 Control + Device Limits** once by hand (or restart again). Until it has run, RS485 control may be off and nothing will happen.
+
+## Change these for your home
+
+| Setting | Value here | Where |
+|---|---|---|
+| Cheap tariff window | 00:30 to 05:30 | `overnight_charge`, `demand_following`, `meter_failsafe`, `startup_limits` |
+| Discharge limit | 600 W | `demand_following`, `startup_limits` |
+| Charge limit | 1100 W (400 W when cold) | `demand_following`, `overnight_charge`, `free_power_hour` (also resets the device maximum), `startup_limits`, `charge_limit`, `marstek_control.yaml`, `marstek_forecast.yaml` |
+| Calibration charge power | 800 W | `scripts/calibration_charge_start.yaml` |
+| Battery size | 5 kWh usable basis: 50 Wh per point, 20 points per kWh | `overnight_charge` and Overnight Target SoC |
+| Minimum charge level | 12 % | `demand_following` (`base_floor`) |
+| Calendar words | `Holiday`, `Office`, otherwise weekend or home day | Day Type sensors |
+| Daytime use by day type | offsets 0.86 to 1.8 kWh, drain 0.63 to 1.04 kWh | Expected Battery Gain and Overnight Target SoC |
+| Lowest overnight target | 40 % | Overnight Target SoC |
+| Winter full charge | 15 October to 25 February | Overnight Target SoC |
+| Panel output factor and inverter limit | 0.771, 800 W | Solar Hourly sensors |
+| Morning shading | release time for each month | Solar Hourly sensors |
+
+The free-window part of the overnight target assumes the window ends at 15:00.
+
+The shading table and the drain figures were measured on one roof and one house. Yours will differ, so treat the overnight target as a starting point.
+
+## Free-electricity window (optional)
+
+Set `input_datetime.marstek_free_power_start`, choose 1 or 2 hours, and switch on `input_boolean.marstek_free_power_armed`. It was written for Octopus free-power sessions.
+
+## Tests
+
+With Python 3.13, `pyyaml`, `jinja2` and, on Windows, `tzdata`:
+
+```powershell
+Get-ChildItem tests\test_*.py | ForEach-Object { python $_.FullName }
+```
+
+The tests cover the automations. The solar forecast and overnight target sensors have no tests here.
+
+`test_no_leaks.py` looks for addresses, IDs, tokens and local paths. Run it before each commit. It is a safety net, not a guarantee.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

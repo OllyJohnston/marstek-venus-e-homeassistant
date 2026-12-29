@@ -1,0 +1,31 @@
+# Manual 100 % calibration charge. Script id: marstek_manual_100_calibration_charge_start
+alias: Marstek Manual 100% Calibration Charge (Start)
+description: 'Safety interlocked: Only runs if the Calibration toggle is manually armed first.'
+icon: mdi:battery-sync
+sequence:
+- condition: state
+  entity_id: input_boolean.marstek_battery_calibration_active
+  state: 'on'
+- action: automation.turn_off
+  target:
+    entity_id: automation.marstek_demand_following
+  data:
+    stop_actions: true
+- action: number.set_value
+  target:
+    entity_id: number.marstek_venus_modbus_set_discharge_power
+  data:
+    value: 0
+- action: select.select_option
+  target:
+    entity_id: select.marstek_venus_modbus_force_mode
+  data:
+    option: charge
+- delay:
+    seconds: 1
+- action: number.set_value
+  target:
+    entity_id: number.marstek_venus_modbus_set_charge_power
+  data:
+    value: '{{ [800, states(''sensor.marstek_charge_limit'') | int(400)] | min }}'
+mode: single

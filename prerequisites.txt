@@ -1,0 +1,25 @@
+# Entities this repo uses but does not create. tests/test_prerequisites.py reads this list.
+# Marstek Venus Modbus integration
+number.marstek_venus_modbus_charge_to_soc
+number.marstek_venus_modbus_max_charge_power
+number.marstek_venus_modbus_max_discharge_power
+number.marstek_venus_modbus_set_charge_power
+number.marstek_venus_modbus_set_discharge_power
+select.marstek_venus_modbus_force_mode
+sensor.marstek_venus_modbus_battery_soc
+sensor.marstek_venus_modbus_internal_temperature
+sensor.marstek_venus_modbus_inverter_state
+sensor.marstek_venus_modbus_max_cell_temperature
+sensor.marstek_venus_modbus_min_cell_temperature
+switch.marstek_venus_modbus_rs485_control_mode
+# Your grid meter (rename to match, see README)
+sensor.grid_import_power
+sensor.grid_export_power
+sensor.grid_voltage
+select.grid_meter_relay
+# Solcast PV Forecast integration
+sensor.solcast_pv_forecast_api_last_polled
+sensor.solcast_pv_forecast_forecast_today
+sensor.solcast_pv_forecast_forecast_tomorrow
+# A local calendar
+calendar.day_planner

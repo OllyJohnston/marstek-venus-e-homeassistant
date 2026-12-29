@@ -1,0 +1,44 @@
+# Stops the battery if temperatures leave safe limits.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek Safety: Thermal & Hardware Watchdog'
+description: Stops the battery if temperatures leave safe limits.
+triggers:
+- entity_id: sensor.marstek_venus_modbus_max_cell_temperature
+  above: 48
+  id: cell_hot
+  trigger: numeric_state
+- entity_id: sensor.marstek_venus_modbus_internal_temperature
+  above: 65
+  id: inverter_hot
+  trigger: numeric_state
+actions:
+- choose:
+  - conditions:
+    - condition: trigger
+      id:
+      - cell_hot
+      - inverter_hot
+    sequence:
+    - target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: 0
+      action: number.set_value
+    - target:
+        entity_id: number.marstek_venus_modbus_set_discharge_power
+      data:
+        value: 0
+      action: number.set_value
+    - target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: standby
+      action: select.select_option
+    - target:
+        entity_id: switch.marstek_venus_modbus_rs485_control_mode
+      action: switch.turn_off
+    - data:
+        title: Marstek Thermal Warning
+        message: Battery/Inverter temperature high. Control loop disabled and placed in standby.
+      action: notify.persistent_notification
+mode: single

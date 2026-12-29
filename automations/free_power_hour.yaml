@@ -1,0 +1,149 @@
+# Optional. Charges during a free-electricity window. Set input_datetime.marstek_free_power_start to the window start and input_number.marstek_free_power_hours to 1 or 2. input_boolean.marstek_free_power_armed is your on/off switch; marstek_free_power_active is set by this automation only.
+# Paste into a new automation (Edit in YAML).
+alias: Marstek Free Power Hour
+description: Optional. Charges during a free-electricity window. Set input_datetime.marstek_free_power_start
+  to the window start and input_number.marstek_free_power_hours to 1 or 2. input_boolean.marstek_free_power_armed
+  is your on/off switch; marstek_free_power_active is set by this automation only.
+triggers:
+- trigger: time
+  at: input_datetime.marstek_free_power_start
+actions:
+- variables:
+    slot_ts: '{{ state_attr(''input_datetime.marstek_free_power_start'', ''timestamp'') | float(0) }}'
+    slot_state: '{{ states(''input_datetime.marstek_free_power_start'') }}'
+    armed: '{{ is_state(''input_boolean.marstek_free_power_armed'', ''on'') }}'
+    active: '{{ is_state(''input_boolean.marstek_free_power_active'', ''on'') }}'
+    same_day: '{{ slot_ts > 0 and (slot_ts | timestamp_custom(''%Y-%m-%d'', true)) == now().strftime(''%Y-%m-%d'')
+      }}'
+    free_hours: '{% set h = states(''input_number.marstek_free_power_hours'') | float(1) | int %} {{ 2
+      if h >= 2 else 1 }}'
+- choose:
+  - conditions:
+    - condition: template
+      value_template: '{{ armed and not active and same_day }}'
+    sequence:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: input_boolean.marstek_free_power_active
+    - action: switch.turn_on
+      target:
+        entity_id: switch.marstek_venus_modbus_rs485_control_mode
+    - delay:
+        minutes: 1
+    - choose:
+      - conditions:
+        - condition: state
+          entity_id: input_boolean.marstek_free_power_armed
+          state: 'on'
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_charge_to_soc
+          data:
+            value: 100
+        - delay:
+            seconds: 1
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_discharge_power
+          data:
+            value: '0'
+        - delay:
+            seconds: 1
+        - action: select.select_option
+          target:
+            entity_id: select.marstek_venus_modbus_force_mode
+          data:
+            option: charge
+        - delay:
+            seconds: 1
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_max_charge_power
+          data:
+            value: 1100
+        - delay:
+            seconds: 1
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_charge_power
+          data:
+            value: '{{ [1100, states(''sensor.marstek_charge_limit'') | int(400)] | min }}'
+        - action: input_number.set_value
+          continue_on_error: true
+          target:
+            entity_id: input_number.marstek_discharging_charging_power
+          data:
+            value: '{{ [1100, states(''sensor.marstek_charge_limit'') | int(400)] | min }}'
+        - delay:
+            minutes: '{{ (free_hours | int) * 60 - 2 }}'
+      default:
+      - action: persistent_notification.create
+        data:
+          title: Marstek free-power hour CANCELLED late
+          notification_id: marstek_free_power_late_cancel
+          message: The arm switch was turned OFF during the one-minute lead, so no charge was commanded
+            and no register was written.  The latch has been cleared by the wind-down, so the demand loop
+            is running normally again.
+    - action: number.set_value
+      continue_on_error: true
+      target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: '0'
+    - action: number.set_value
+      continue_on_error: true
+      target:
+        entity_id: number.marstek_venus_modbus_set_discharge_power
+      data:
+        value: '0'
+    - action: input_number.set_value
+      continue_on_error: true
+      target:
+        entity_id: input_number.marstek_discharging_charging_power
+      data:
+        value: 0
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      continue_on_error: true
+      target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: standby
+    - delay:
+        seconds: 1
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.marstek_free_power_active
+  default:
+  - action: persistent_notification.create
+    data:
+      title: Marstek free-power hour BLOCKED
+      notification_id: marstek_free_power_blocked
+      message: |-
+        The slot trigger fired at {{ now().strftime('%H:%M:%S') }} but the
+        run was refused.  NOTHING was written and the demand loop was NOT
+        stood down - it keeps covering the house exactly as before.
+        armed        = {{ armed }}
+        active latch = {{ active }}
+        window       = {{ free_hours }} h
+        helper state = '{{ slot_state }}'
+        helper epoch = {{ slot_ts }}
+        now epoch    = {{ now().timestamp() | int }}
+        same day     = {{ same_day }}
+        Most likely causes, in order:
+          1. helper state shows 'unknown' - the entity id is wrong. It must
+             be exactly input_datetime.marstek_free_power_start.
+          2. helper state shows a bare time like '14:00:00' - it is a
+             time-only helper. It must hold BOTH a date and a time.
+          3. same day is False - the helper's DATE is not today, even if its
+             TIME is 14:00. Set BOTH fields, not just the time.
+          4. armed is False - the arm switch is off (a deliberate cancel;
+             ignore this message).
+          5. active latch is True - a previous hour left it set. Clear
+             input_boolean.marstek_free_power_active by hand.
+          6. window reads 1 h but you booked 2 - the duration helper is
+             missing or unreadable, so the run fell back to one hour.
+             Check input_number.marstek_free_power_hours exists (1-2).
+mode: single

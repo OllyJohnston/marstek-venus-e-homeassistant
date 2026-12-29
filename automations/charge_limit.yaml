@@ -1,0 +1,42 @@
+# Cuts the charge power when the cells are cold or hot.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek Safety: Charge Limit'
+description: Cuts the charge power when the cells are cold or hot.
+triggers:
+- trigger: state
+  entity_id: sensor.marstek_charge_limit
+  id: limit_changed
+- trigger: state
+  entity_id: number.marstek_venus_modbus_set_charge_power
+  id: power_set
+- trigger: state
+  entity_id: sensor.marstek_charge_limit
+  for: 00:02:00
+  id: limit_held
+actions:
+- if:
+  - condition: numeric_state
+    entity_id: number.marstek_venus_modbus_set_charge_power
+    above: sensor.marstek_charge_limit
+  then:
+  - action: number.set_value
+    target:
+      entity_id: number.marstek_venus_modbus_set_charge_power
+    data:
+      value: '{{ states(''sensor.marstek_charge_limit'') | int(400) }}'
+- if:
+  - condition: trigger
+    id: limit_held
+  - condition: numeric_state
+    entity_id: sensor.marstek_charge_limit
+    below: 1100
+  then:
+  - action: persistent_notification.create
+    data:
+      notification_id: marstek_charge_limit
+      title: Marstek charging limited
+      message: Charging is limited to {{ states('sensor.marstek_charge_limit') }} W. Cells {{ states('sensor.marstek_venus_modbus_min_cell_temperature')
+        }} to {{ states('sensor.marstek_venus_modbus_max_cell_temperature') }} °C, internal {{ states('sensor.marstek_venus_modbus_internal_temperature')
+        }} °C.
+mode: queued
+max: 5

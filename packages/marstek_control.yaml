@@ -1,0 +1,71 @@
+# Helpers and sensors the automations need.
+input_boolean:
+  marstek_battery_calibration_active:
+    name: Marstek Battery Calibration Active
+    icon: mdi:battery-sync
+  marstek_free_power_active:
+    name: Marstek Free Power Active
+    icon: mdi:battery
+  marstek_free_power_armed:
+    name: Marstek Free Power Armed
+    icon: mdi:battery
+input_number:
+  marstek_discharging_charging_power:
+    min: -600.0
+    max: 1200.0
+    step: 10.0
+    unit_of_measurement: W
+    name: Marstek Target Power (W)
+    icon: mdi:battery
+    mode: slider
+  marstek_free_power_hours:
+    min: 1.0
+    max: 2.0
+    name: Marstek Free Power Hours
+    icon: mdi:battery
+    unit_of_measurement: hour
+    mode: box
+    step: 1.0
+input_datetime:
+  marstek_free_power_start:
+    has_time: true
+    has_date: true
+    name: Marstek Free Power Start
+    icon: mdi:battery
+template:
+- sensor:
+  - name: Marstek Grid Power (W)
+    default_entity_id: sensor.marstek_grid_w
+    unique_id: marstek_grid_w
+    unit_of_measurement: W
+    device_class: power
+    state_class: measurement
+    state: |-
+      {% set imp = states('sensor.grid_import_power') | float(0) %}
+      {% set exp = states('sensor.grid_export_power') | float(0) %}
+      {{ imp - exp }}
+  - name: Marstek charge limit
+    default_entity_id: sensor.marstek_charge_limit
+    unique_id: marstek_charge_limit
+    unit_of_measurement: W
+    device_class: power
+    state: '{% set lo = states(''sensor.marstek_venus_modbus_min_cell_temperature'') %}{% set hi = states(''sensor.marstek_venus_modbus_max_cell_temperature'')
+      %}{% set inv = states(''sensor.marstek_venus_modbus_internal_temperature'') %}{% if not (is_number(lo)
+      and is_number(hi) and is_number(inv)) %}400{% elif lo|float < 0 or hi|float > 48 or inv|float >
+      65 %}0{% elif lo|float < 5 %}400{% else %}1100{% endif %}'
+- binary_sensor:
+  - name: Marstek Meter Healthy
+    unique_id: marstek_meter_healthy
+    state: |-
+      {% set v = states['sensor.grid_voltage'] %} {{ is_state('select.grid_meter_relay', 'on')
+         and v.state not in ['unknown', 'unavailable']
+         and states['sensor.grid_import_power'].state
+             not in ['unknown', 'unavailable']
+         and states['sensor.marstek_grid_w'].state
+             not in ['unknown', 'unavailable']
+         and v.last_updated is not none
+         and (now() - v.last_updated).total_seconds() < 180 }}
+    delay_off:
+      seconds: 5
+    delay_on:
+      seconds: 60

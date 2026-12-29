@@ -1,0 +1,201 @@
+# Cheap-rate charge at the lowest power that reaches the target in time.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek: Overnight TOU Charge'
+description: Cheap-rate charge at the lowest power that reaches the target in time.
+triggers:
+- trigger: time
+  at: 00:32:00
+  id: check_loop
+- trigger: state
+  entity_id: sensor.marstek_overnight_target_soc
+  id: check_loop
+- trigger: time_pattern
+  minutes: /10
+  id: check_loop
+- trigger: template
+  value_template: "{{ states('sensor.marstek_venus_modbus_battery_soc') | float(0) >= \n   states('sensor.marstek_overnight_target_soc')\
+    \ | float(100) }}"
+  id: target_reached
+- trigger: time
+  at: 05:28:00
+  id: safety_cutoff
+- trigger: time
+  at: 05:30:07
+  id: ceiling_restore
+conditions:
+- condition: state
+  entity_id: switch.marstek_venus_modbus_rs485_control_mode
+  state: 'on'
+- condition: or
+  conditions:
+  - condition: time
+    after: 00:31:30
+    before: 05:28:30
+  - condition: trigger
+    id: ceiling_restore
+- condition: or
+  conditions:
+  - condition: template
+    value_template: |-
+      {{ states('sensor.marstek_venus_modbus_battery_soc') not in ['unknown', 'unavailable'] and
+         states('sensor.marstek_overnight_target_soc') not in ['unknown', 'unavailable'] and
+         states('select.marstek_venus_modbus_force_mode') not in ['unknown', 'unavailable'] and
+         states('number.marstek_venus_modbus_charge_to_soc') not in ['unknown', 'unavailable'] }}
+  - condition: trigger
+    id: safety_cutoff
+actions:
+- variables:
+    current_soc: '{{ states(''sensor.marstek_venus_modbus_battery_soc'') | float(0) }}'
+    target_soc: '{{ states(''sensor.marstek_overnight_target_soc'') | float(100) }}'
+    cur_force_mode: '{{ states(''select.marstek_venus_modbus_force_mode'') | lower }}'
+    in_cheap_window: '{{ today_at(''00:32'') <= now() < today_at(''05:28'') }}'
+    hours_left: '{{ [((today_at(''04:15'' if target_soc >= 100 else ''05:15'') - now()).total_seconds()
+      / 3600) | round(3), 0.15] | max }}'
+    pts_needed: '{{ [[target_soc - current_soc, 0] | max, 100] | min }}'
+    dyn_w: '{% set raw = ((pts_needed / hours_left) * 50) + 108 %} {% set wanted = [[(((raw / 10) | round(0))
+      * 10), 400] | max, states(''number.marstek_venus_modbus_max_charge_power'') | float(1100)] | min
+      %} {{ [wanted, states(''sensor.marstek_charge_limit'') | float(400)] | min | int }}'
+- choose:
+  - conditions:
+    - condition: trigger
+      id: safety_cutoff
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: 0
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_discharge_power
+      data:
+        value: 0
+    - action: input_number.set_value
+      target:
+        entity_id: input_number.marstek_discharging_charging_power
+      data:
+        value: 0
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: standby
+  - conditions:
+    - condition: trigger
+      id: ceiling_restore
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_charge_to_soc
+      data:
+        value: 100
+  - conditions:
+    - condition: template
+      value_template: '{{ target_soc < 100 }}'
+    - condition: or
+      conditions:
+      - condition: trigger
+        id: target_reached
+      - condition: template
+        value_template: '{{ in_cheap_window and current_soc >= target_soc and cur_force_mode != ''standby''
+          }}'
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: 0
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_discharge_power
+      data:
+        value: 0
+    - action: input_number.set_value
+      target:
+        entity_id: input_number.marstek_discharging_charging_power
+      data:
+        value: 0
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: standby
+  - conditions:
+    - condition: template
+      value_template: |-
+        {{ in_cheap_window and cur_force_mode != 'charge' and (
+             target_soc >= 100 or
+             current_soc <= (target_soc - 2) or
+             (current_soc < target_soc and now() < today_at('01:00'))
+           ) }}
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_charge_to_soc
+      data:
+        value: '{{ target_soc | int(100) }}'
+    - delay:
+        seconds: 1
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_discharge_power
+      data:
+        value: 0
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: charge
+    - delay:
+        seconds: 1
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: '{{ dyn_w }}'
+    - action: input_number.set_value
+      target:
+        entity_id: input_number.marstek_discharging_charging_power
+      data:
+        value: '{{ dyn_w }}'
+      continue_on_error: true
+  - conditions:
+    - condition: template
+      value_template: |-
+        {{ in_cheap_window and cur_force_mode == 'charge' and
+           (states('number.marstek_venus_modbus_charge_to_soc') | int(0))
+           != (target_soc | int(0)) }}
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_charge_to_soc
+      data:
+        value: '{{ target_soc | int(100) }}'
+  - conditions:
+    - condition: template
+      value_template: |-
+        {{ in_cheap_window and cur_force_mode == 'charge' and
+           current_soc < target_soc and
+           (((states('number.marstek_venus_modbus_set_charge_power')
+              | float(0)) - dyn_w) | abs) >= 60 }}
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: '{{ dyn_w }}'
+    - action: input_number.set_value
+      target:
+        entity_id: input_number.marstek_discharging_charging_power
+      data:
+        value: '{{ dyn_w }}'
+      continue_on_error: true
+trace:
+  stored_traces: 50
+mode: single

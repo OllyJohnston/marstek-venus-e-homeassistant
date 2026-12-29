@@ -1,0 +1,266 @@
+# Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
+# Paste into a new automation (Edit in YAML).
+alias: Marstek Demand-Following
+description: Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
+triggers:
+- trigger: time_pattern
+  seconds: /5
+conditions:
+- condition: state
+  entity_id: switch.marstek_venus_modbus_rs485_control_mode
+  state: 'on'
+- condition: template
+  value_template: |-
+    {{ states('sensor.marstek_grid_w') not in ['unknown', 'unavailable'] and
+       states('sensor.marstek_venus_modbus_battery_soc') not in ['unknown', 'unavailable'] and
+       states('select.marstek_venus_modbus_force_mode') not in ['unknown', 'unavailable'] }}
+- condition: state
+  entity_id: binary_sensor.marstek_meter_healthy
+  state: 'on'
+- condition: time
+  after: 05:30:00
+  before: 00:30:00
+- condition: template
+  value_template: |-
+    {% set t = as_timestamp(states('input_datetime.marstek_free_power_start'), 0) %} {% set h = states('input_number.marstek_free_power_hours') | float(1) | int %} {% set h = 2 if h >= 2 else 1 %} {{ not (is_state('input_boolean.marstek_free_power_active', 'on')
+            and t > 0 and t <= now().timestamp() < t + h * 3600 + 300) }}
+actions:
+- variables:
+    grid_w: '{{ states(''sensor.marstek_grid_w'') | float(0) }}'
+    soc: '{{ states(''sensor.marstek_venus_modbus_battery_soc'') | float(0) }}'
+    target_soc: '{% set raw = states(''number.marstek_venus_modbus_charge_to_soc'') | float(100) %} {{
+      100 if raw <= 10 else raw }}'
+    dis_cap: '{{ [states(''number.marstek_venus_modbus_max_discharge_power'') | float(600), 600] | min
+      | int }}'
+    chg_cap: '{{ [states(''number.marstek_venus_modbus_max_charge_power'') | float(1100), 1100, states(''sensor.marstek_charge_limit'')
+      | float(400)] | min | int }}'
+    grid_offset: 0
+    deadband: |-
+      {% if is_state('select.marstek_venus_modbus_force_mode', 'charge')
+            and (states('number.marstek_venus_modbus_set_charge_power') | int(0)) >= 10 %}
+      8
+      {% else %}
+      10
+      {% endif %}
+    trim_gate: 12
+    effective_chg_threshold: 10
+    raw_inv_state: '{{ states(''sensor.marstek_venus_modbus_inverter_state'') | lower }}'
+    time_since_inv_state: '{% set ent = states[''sensor.marstek_venus_modbus_inverter_state''] %} {{ (now()
+      - ent.last_changed).total_seconds() if ent else 9999 }}'
+    cur_force_mode: '{{ states(''select.marstek_venus_modbus_force_mode'') | lower }}'
+    cur_chg_set: '{{ states(''number.marstek_venus_modbus_set_charge_power'') | float(0) }}'
+    cur_dis_set: '{{ states(''number.marstek_venus_modbus_set_discharge_power'') | float(0) }}'
+    time_since_chg: '{% set entity = states[''number.marstek_venus_modbus_set_charge_power''] %} {{ (now()
+      - entity.last_changed).total_seconds() if entity else 9999 }}'
+    time_since_dis: '{% set entity = states[''number.marstek_venus_modbus_set_discharge_power''] %} {{
+      (now() - entity.last_changed).total_seconds() if entity else 9999 }}'
+    is_charging_now: '{{ raw_inv_state == ''charge'' }}'
+    was_charging_recently: |-
+      {{ is_charging_now | bool or (
+        raw_inv_state == 'standby' and
+        (time_since_inv_state | float(9999)) < 60 and
+        (time_since_chg | float(9999)) < (time_since_dis | float(9999))
+      ) }}
+    time_num: '{{ now().hour + (now().minute / 60.0) }}'
+    is_overnight_idle: '{{ 0.5 <= time_num < 5.5 }}'
+    day_type_today: '{{ states(''sensor.day_type_today'') }}'
+    day_type_tomorrow: '{{ states(''sensor.day_type_tomorrow'') }}'
+    is_pre_generation: '{{ now().hour < 17 }}'
+    base_floor: 12
+    dis_floor: 80
+    hysteresis_buffer: "{% if not (raw_inv_state == 'discharge' or cur_force_mode == 'discharge' or (cur_dis_set\
+      \ | int(0)) > 0) and \n      (is_charging_now or was_charging_recently or (time_since_chg | float(9999))\
+      \ < (time_since_dis | float(9999))) %}\n  1.5\n{% else %}\n  0\n{% endif %}"
+    effective_min_soc: '{{ (base_floor | float(0)) + (hysteresis_buffer | float(0)) }}'
+    wake_dis_threshold: |-
+      {% if was_charging_recently | bool and (grid_w | float(0)) <= 30 %}
+        150
+      {% elif 9.0 <= time_num < 11.0 %}
+        85
+      {% else %}
+        100
+      {% endif %}
+    effective_dis_threshold: |-
+      {% if raw_inv_state == 'discharge' or cur_force_mode == 'discharge' or (cur_dis_set | int(0)) > 0 %}
+        {{ dis_floor | int(80) }}
+      {% else %}
+        {{ wake_dis_threshold | int(100) }}
+      {% endif %}
+    expected_ac: |-
+      {% if cur_force_mode == 'charge' %}
+        {{ cur_chg_set | float(0) }}
+      {% elif cur_force_mode == 'discharge' %}
+        {{ -(cur_dis_set | float(0)) }}
+      {% else %}
+        0
+      {% endif %}
+    absolute_target: '{{ (grid_w | float(0)) - (expected_ac | float(0)) - (grid_offset | float(0)) }}'
+    current_power: '{{ -(expected_ac | float(0)) }}'
+    delta: '{{ absolute_target - current_power }}'
+    gain: '{{ 0.5 if ((delta | float(0)) | abs) <= 150 else 1.0 }}'
+    tgt_charge: |-
+      {% if soc >= (target_soc | float(100)) or is_overnight_idle %}
+        0
+      {% elif cur_force_mode == 'charge' and (cur_chg_set | int(0)) >= (effective_chg_threshold | int(10)) %}
+        {% if delta > (deadband | float(8)) %}
+          {% set target = (cur_chg_set | float(0)) - ((delta | float(0)) * (gain | float(1))) %}
+          {{ [target | round(0) | int, chg_cap | int] | min if target >= (effective_chg_threshold | float(10)) else 0 }}
+        {% elif delta < -(deadband | float(8)) %}
+          {% set target = (cur_chg_set | float(0)) - ((delta | float(0)) * (gain | float(1))) %}
+          {{ [target | round(0) | int, chg_cap | int] | min }}
+        {% else %}
+          {{ cur_chg_set | int(0) }}
+        {% endif %}
+      {% else %}
+        {% set available_surplus = -((absolute_target | float(0))) %}
+        {% if available_surplus >= (effective_chg_threshold | float(10)) %}
+          {{ [available_surplus | round(0) | int, chg_cap | int] | min }}
+        {% else %}
+          0
+        {% endif %}
+      {% endif %}
+    tgt_discharge: |-
+      {% set min_hold = dis_floor | int(80) %} {% if soc <= (effective_min_soc | float(0)) or is_overnight_idle %}
+        0
+      {% elif cur_force_mode == 'discharge' and (cur_dis_set | int(0)) >= min_hold %}
+        {% if delta < -(deadband | float(8)) %}
+          {% set target = (cur_dis_set | float(0)) + ((delta | float(0)) * (gain | float(1))) %}
+          {{ [([target | round(0) | int, min_hold] | max), dis_cap | int] | min if target >= min_hold else 0 }}
+        {% elif delta > (deadband | float(8)) %}
+          {% set target = (cur_dis_set | float(0)) + ((delta | float(0)) * (gain | float(1))) %}
+          {{ [target | round(0) | int, dis_cap | int] | min }}
+        {% else %}
+          {{ cur_dis_set | int(0) }}
+        {% endif %}
+      {% else %}
+        {% if absolute_target >= (effective_dis_threshold | float(100)) %}
+          {{ [absolute_target | round(0) | int, dis_cap | int] | min }}
+        {% else %}
+          0
+        {% endif %}
+      {% endif %}
+- choose:
+  - conditions:
+    - condition: template
+      value_template: '{{ (tgt_charge | int(0)) >= (effective_chg_threshold | int(0)) }}'
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (cur_dis_set | int(0)) > 0 }}'
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_discharge_power
+          data:
+            value: 0
+        - delay:
+            seconds: 1
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ cur_force_mode != ''charge'' }}'
+        sequence:
+        - action: select.select_option
+          target:
+            entity_id: select.marstek_venus_modbus_force_mode
+          data:
+            option: charge
+        - delay:
+            seconds: 1
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ ((tgt_charge | int(0)) - (cur_chg_set | int(0))) | abs >= (deadband | int(0))
+            }}'
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_charge_power
+          data:
+            value: '{{ tgt_charge | int(0) }}'
+  - conditions:
+    - condition: template
+      value_template: '{{ (tgt_discharge | int(0)) >= (effective_dis_threshold | int(0)) }}'
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (cur_chg_set | int(0)) > 0 }}'
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_charge_power
+          data:
+            value: 0
+        - delay:
+            seconds: 1
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ cur_force_mode != ''discharge'' }}'
+        sequence:
+        - action: select.select_option
+          target:
+            entity_id: select.marstek_venus_modbus_force_mode
+          data:
+            option: discharge
+        - delay:
+            seconds: 1
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ ((tgt_discharge | int(0)) - (cur_dis_set | int(0))) | abs >= (deadband |
+            int(0)) or (delta <= -(trim_gate | int(12)) and (cur_dis_set | int(0)) > (tgt_discharge |
+            int(0))) }}'
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_discharge_power
+          data:
+            value: '{{ tgt_discharge | int(0) }}'
+  - conditions:
+    - condition: template
+      value_template: "{{ (tgt_charge | int(0)) < (effective_chg_threshold | int(0)) and \n   (tgt_discharge\
+        \ | int(0)) < (effective_dis_threshold | int(0)) }}"
+    sequence:
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (cur_chg_set | int(0)) > 0 }}'
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_charge_power
+          data:
+            value: 0
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ (cur_dis_set | int(0)) > 0 }}'
+        sequence:
+        - action: number.set_value
+          target:
+            entity_id: number.marstek_venus_modbus_set_discharge_power
+          data:
+            value: 0
+    - delay:
+        seconds: 1
+    - choose:
+      - conditions:
+        - condition: template
+          value_template: '{{ cur_force_mode != ''standby'' }}'
+        sequence:
+        - action: select.select_option
+          target:
+            entity_id: select.marstek_venus_modbus_force_mode
+          data:
+            option: standby
+- action: input_number.set_value
+  target:
+    entity_id: input_number.marstek_discharging_charging_power
+  data:
+    value: '{{ (tgt_charge | int(0)) - (tgt_discharge | int(0)) }}'
+  continue_on_error: true
+mode: single
+max_exceeded: silent

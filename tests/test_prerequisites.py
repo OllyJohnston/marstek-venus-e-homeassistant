@@ -1,0 +1,50 @@
+"""Every entity referenced is either created by this repo or listed in prerequisites.txt."""
+import pathlib
+import re
+import sys
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+DOMAINS = "sensor|binary_sensor|number|select|switch|input_boolean|input_number|input_datetime|script|calendar|automation"
+SERVICES = {"turn_on", "turn_off", "set_value", "select_option", "trigger", "get_events", "reload_config_entry"}
+
+
+class Loader(yaml.SafeLoader):
+    pass
+
+
+Loader.add_multi_constructor("!", lambda loader, suffix, node: None)
+
+
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+created, used = set(), set()
+for path in ROOT.glob("*/*.yaml"):
+    text = path.read_text(encoding="utf-8")
+    used |= {m.group(0) for m in re.finditer(rf"\b(?:{DOMAINS})\.[a-z0-9_]+", text)
+             if m.group(0).split(".")[1] not in SERVICES}
+    doc = yaml.load(text, Loader=Loader)
+    if path.parent.name == "automations":
+        created.add("automation." + slug(doc["alias"]))
+    elif path.parent.name == "scripts":
+        created.add("script.marstek_manual_100_calibration_charge_start")
+    else:
+        for domain in ("input_boolean", "input_number", "input_datetime"):
+            created |= {f"{domain}.{key}" for key in doc.get(domain, {})}
+        for block in doc.get("template", []):
+            for domain in ("sensor", "binary_sensor"):
+                for entity in block.get(domain, []):
+                    created.add(entity.get("default_entity_id", f"{domain}.{slug(entity['name'])}"))
+        for block in doc.get("rest", []):
+            created |= {f"sensor.{slug(e['name'])}" for e in block["sensor"]}
+
+listed = {line.strip() for line in (ROOT / "prerequisites.txt").read_text(encoding="utf-8").splitlines()
+          if line.strip() and not line.startswith("#")}
+missing = sorted(used - created - listed)
+unused = sorted(listed - used)
+print("MISSING:", missing)
+print("LISTED BUT UNUSED:", unused)
+sys.exit(1 if missing or unused else 0)
