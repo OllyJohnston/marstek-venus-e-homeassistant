@@ -1,136 +1,22 @@
-# On HA start: enables RS485 control, sets power limits, restores the right mode.
-# Paste into a new automation (Edit in YAML).
+# On HA start: runs the start-up routine (scripts/battery_startup.yaml) for each battery.
+# Paste into a new automation (Edit in YAML). With one battery, delete the second action.
 alias: Marstek Enable RS485 Control + Device Limits
-description: 'On HA start: enables RS485 control, sets power limits, restores the right mode.'
+description: 'On HA start: enables RS485 control, sets power limits and restores the right mode, one battery at a time.'
 triggers:
 - trigger: homeassistant
   event: start
 actions:
-- target:
-    entity_id: switch.marstek_venus_modbus_rs485_control_mode
-  action: switch.turn_on
-- delay:
-    seconds: 1
-- target:
-    entity_id: number.marstek_venus_modbus_max_charge_power
+# turn_on does not wait, so a slow or failing battery cannot hold up the other
+- action: script.turn_on
+  target:
+    entity_id: script.marstek_battery_startup
   data:
-    value: 1100
-  action: number.set_value
-- delay:
-    seconds: 1
-- target:
-    entity_id: number.marstek_venus_modbus_max_discharge_power
+    variables:
+      unit: marstek_venus_modbus
+- action: script.turn_on
+  target:
+    entity_id: script.marstek_battery_startup
   data:
-    value: 600
-  action: number.set_value
-- variables:
-    time_num: '{{ now().hour + (now().minute / 60.0) }}'
-    in_cheap_window: '{{ 0.5 <= time_num < 5.483 }}'
-- choose:
-  - conditions:
-    - condition: state
-      entity_id: input_boolean.marstek_battery_calibration_active
-      state: 'on'
-    sequence:
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_charge_to_soc
-      data:
-        value: 100
-    - delay:
-        seconds: 1
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_discharge_power
-      data:
-        value: 0
-    - delay:
-        seconds: 1
-    - action: select.select_option
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: charge
-    - delay:
-        seconds: 1
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
-      data:
-        value: '{{ [1100, states(''sensor.marstek_charge_limit'') | int(400)] | min }}'
-  - conditions:
-    - condition: template
-      value_template: '{{ in_cheap_window }}'
-    sequence:
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
-      data:
-        value: 0
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_set_discharge_power
-      data:
-        value: 0
-    - action: input_number.set_value
-      target:
-        entity_id: input_number.marstek_discharging_charging_power
-      data:
-        value: 0
-    - delay:
-        seconds: 1
-    - action: select.select_option
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: standby
-    - delay:
-        seconds: 1
-    - action: automation.trigger
-      target:
-        entity_id: automation.marstek_overnight_tou_charge
-  default:
-  - if:
-    - condition: numeric_state
-      entity_id: number.marstek_venus_modbus_charge_to_soc
-      below: 100
-    then:
-    - action: number.set_value
-      target:
-        entity_id: number.marstek_venus_modbus_charge_to_soc
-      data:
-        value: 100
-    - delay:
-        seconds: 1
-    - action: select.select_option
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: standby
-  - delay:
-      seconds: 1
-  - action: number.set_value
-    target:
-      entity_id: number.marstek_venus_modbus_set_charge_power
-    data:
-      value: 0
-  - delay:
-      seconds: 1
-  - action: number.set_value
-    target:
-      entity_id: number.marstek_venus_modbus_set_discharge_power
-    data:
-      value: 0
-  - action: input_number.set_value
-    target:
-      entity_id: input_number.marstek_discharging_charging_power
-    data:
-      value: 0
-  - delay:
-      seconds: 1
-  - action: select.select_option
-    target:
-      entity_id: select.marstek_venus_modbus_force_mode
-    data:
-      option: standby
+    variables:
+      unit: garage_marstek_battery_b
 mode: single

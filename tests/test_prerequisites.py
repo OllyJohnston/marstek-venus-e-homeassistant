@@ -35,7 +35,7 @@ for path in ROOT.glob("*/*.yaml"):
     if path.parent.name == "automations":
         created.add("automation." + slug(doc["alias"]))
     elif path.parent.name == "scripts":
-        created.add("script.marstek_manual_100_calibration_charge_start")
+        created.add("script." + slug(doc["alias"]))
     else:
         for domain in ("input_boolean", "input_number", "input_datetime"):
             created |= {f"{domain}.{key}" for key in doc.get(domain, {})}

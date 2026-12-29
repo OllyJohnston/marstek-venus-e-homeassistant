@@ -1,0 +1,187 @@
+# Puts one battery under control: RS485 on, power limits, then the right mode.
+# Script id: marstek_battery_startup
+alias: Marstek Battery Startup
+description: >-
+  Sets up one battery. Battery A goes back to what it should be doing now; Battery B is stood by.
+  Calibration, the overnight charge and the shared target helper belong to Battery A alone.
+mode: parallel
+fields:
+  unit:
+    name: Battery
+    description: The entity ID prefix of the battery to set up.
+    required: true
+    selector:
+      select:
+        options:
+        - label: Battery A
+          value: marstek_venus_modbus
+        - label: Battery B
+          value: garage_marstek_battery_b
+sequence:
+- variables:
+    is_a: "{{ unit == 'marstek_venus_modbus' }}"
+- action: switch.turn_on
+  target:
+    entity_id: switch.{{ unit }}_rs485_control_mode
+  continue_on_error: true
+- delay:
+    seconds: 1
+- action: number.set_value
+  target:
+    entity_id: number.{{ unit }}_max_charge_power
+  data:
+    value: 1100
+  continue_on_error: true
+- delay:
+    seconds: 1
+- action: number.set_value
+  target:
+    entity_id: number.{{ unit }}_max_discharge_power
+  data:
+    value: 600
+  continue_on_error: true
+- variables:
+    time_num: '{{ now().hour + (now().minute / 60.0) }}'
+    in_cheap_window: '{{ 0.5 <= time_num < 5.483 }}'
+- choose:
+  - conditions:
+    - condition: state
+      entity_id: input_boolean.marstek_battery_calibration_active
+      state: 'on'
+    - condition: template
+      value_template: '{{ is_a }}'
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_charge_to_soc
+      data:
+        value: 100
+      continue_on_error: true
+    - delay:
+        seconds: 1
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_discharge_power
+      data:
+        value: 0
+      continue_on_error: true
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: charge
+      continue_on_error: true
+    - delay:
+        seconds: 1
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_set_charge_power
+      data:
+        value: '{{ [1100, states(''sensor.marstek_charge_limit'') | int(400)] | min }}'
+      continue_on_error: true
+  - conditions:
+    - condition: template
+      value_template: '{{ in_cheap_window }}'
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.{{ unit }}_set_charge_power
+      data:
+        value: 0
+      continue_on_error: true
+    - action: number.set_value
+      target:
+        entity_id: number.{{ unit }}_set_discharge_power
+      data:
+        value: 0
+      continue_on_error: true
+    - if:
+      - condition: template
+        value_template: '{{ is_a }}'
+      then:
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.marstek_discharging_charging_power
+        data:
+          value: 0
+        continue_on_error: true
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.{{ unit }}_force_mode
+      data:
+        option: standby
+      continue_on_error: true
+    - delay:
+        seconds: 1
+    - if:
+      - condition: template
+        value_template: '{{ is_a }}'
+      then:
+      - action: automation.trigger
+        target:
+          entity_id: automation.marstek_overnight_tou_charge
+        continue_on_error: true
+  default:
+  # Writing Charge to SoC starts a charge. Only A is written, only when it needs changing, and it is
+  # stood by straight after. Nothing drives B to stop a charge, and nothing lowers its ceiling.
+  - if:
+    - condition: template
+      value_template: '{{ is_a }}'
+    then:
+    - if:
+      - condition: numeric_state
+        entity_id: number.marstek_venus_modbus_charge_to_soc
+        below: 100
+      then:
+      - action: number.set_value
+        target:
+          entity_id: number.marstek_venus_modbus_charge_to_soc
+        data:
+          value: 100
+        continue_on_error: true
+      - delay:
+          seconds: 1
+      - action: select.select_option
+        target:
+          entity_id: select.marstek_venus_modbus_force_mode
+        data:
+          option: standby
+        continue_on_error: true
+  - delay:
+      seconds: 1
+  - action: number.set_value
+    target:
+      entity_id: number.{{ unit }}_set_charge_power
+    data:
+      value: 0
+    continue_on_error: true
+  - delay:
+      seconds: 1
+  - action: number.set_value
+    target:
+      entity_id: number.{{ unit }}_set_discharge_power
+    data:
+      value: 0
+    continue_on_error: true
+  - if:
+    - condition: template
+      value_template: '{{ is_a }}'
+    then:
+    - action: input_number.set_value
+      target:
+        entity_id: input_number.marstek_discharging_charging_power
+      data:
+        value: 0
+      continue_on_error: true
+  - delay:
+      seconds: 1
+  - action: select.select_option
+    target:
+      entity_id: select.{{ unit }}_force_mode
+    data:
+      option: standby
+    continue_on_error: true

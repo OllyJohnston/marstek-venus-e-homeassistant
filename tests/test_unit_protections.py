@@ -139,56 +139,29 @@ def dropout_trigger(automation, entity):
     return spec
 
 
-print('\nModbus recovery, Battery A:')
-recovery = load('modbus_recovery')
-a = 'marstek_venus_modbus'
-soc_a = f'sensor.{a}_battery_soc'
-dropout_trigger(recovery, soc_a)
-check(len(recovery['triggers']) == 1, 'a short blip cannot run it: the 60 s dropout is the only trigger')
-# Everything the boot routine writes, answering again.
-ready = {f'switch.{a}_rs485_control_mode': 'off', f'select.{a}_force_mode': 'standby',
-         f'number.{a}_max_charge_power': '1100', f'number.{a}_max_discharge_power': '600',
-         f'number.{a}_set_charge_power': '0', f'number.{a}_set_discharge_power': '0'}
-reload_a = ('homeassistant.reload_config_entry', soc_a, {})
-restore = [
-    ('switch.turn_on', f'switch.{a}_rs485_control_mode', {}),
-    ('automation.trigger', 'automation.marstek_enable_rs485_control_device_limits', {}),
-]
-calls = run(recovery, ready, entity_id=soc_a)
-check(calls == [reload_a] + restore, 'back after the reload: RS485 on, boot routine', str(calls))
-calls = run(recovery, {}, entity_id=soc_a)
-check(calls == [reload_a], 'still away: waits, so nothing is skipped', str(calls))
-for entity in ready:
-    calls = run(recovery, dict(ready, **{entity: 'unavailable'}), entity_id=soc_a)
-    check(calls == [reload_a], f'waits for {entity}', str(calls))
-wait = next((s for s in recovery['actions'] if 'wait_template' in s), {})
-check(bool(wait) and 'timeout' not in wait, 'the wait never gives up')
-calls = run(recovery, ready, refuse=(f'switch.{a}_rs485_control_mode',), entity_id=soc_a)
-check(calls == [reload_a] + restore, 'RS485 refused: the boot routine still runs', str(calls))
-check(recovery['mode'] == 'restart', 'a new dropout replaces the wait', recovery['mode'])
-
-print('\nModbus recovery, Battery B:')
-recovery_b = load('modbus_recovery_b')
-b = 'garage_marstek_battery_b'
-soc_b = f'sensor.{b}_battery_soc'
-spec = dropout_trigger(recovery_b, soc_b)
-calls = run(recovery_b, {}, id=spec.get('id'), entity_id=soc_b)
-check(calls == [('homeassistant.reload_config_entry', soc_b, {})],
-      'dropout: reload only, A and its boot routine untouched', str(calls))
-
-# The limits go on when B answers again, however long it was away.
-entity = f'number.{b}_max_charge_power'
-spec = next((t for t in recovery_b['triggers'] if t.get('entity_id') == entity), {})
-check(spec.get('from') == gone and spec.get('not_to') == gone and 'for' not in spec,
-      'watches for Battery B coming back', str(spec))
-back = run(recovery_b, {}, id=spec.get('id'), entity_id=entity)
-check(back == [
-    ('number.set_value', f'number.{b}_max_charge_power', {'value': 1100}),
-    ('number.set_value', f'number.{b}_max_discharge_power', {'value': 600}),
-], 'Battery B back: power limits only', str(back))
-got = run(recovery_b, {}, refuse=(entity,), id=spec.get('id'), entity_id=entity)
-check(got == back, 'a refused limit does not skip the other', str(got))
-check(recovery_b['mode'] == 'queued', 'the dropout and the return run in turn', recovery_b['mode'])
+for letter, unit, file in (('A', 'marstek_venus_modbus', 'modbus_recovery'),
+                           ('B', 'garage_marstek_battery_b', 'modbus_recovery_b')):
+    print(f'\nModbus recovery, Battery {letter}:')
+    recovery = load(file)
+    soc = f'sensor.{unit}_battery_soc'
+    dropout_trigger(recovery, soc)
+    check(len(recovery['triggers']) == 1, 'a short blip cannot run it: the 60 s dropout is the only trigger')
+    # Everything the start-up routine writes, answering again.
+    ready = {f'switch.{unit}_rs485_control_mode': 'off', f'select.{unit}_force_mode': 'standby',
+             f'number.{unit}_max_charge_power': '1100', f'number.{unit}_max_discharge_power': '600',
+             f'number.{unit}_set_charge_power': '0', f'number.{unit}_set_discharge_power': '0'}
+    reload = ('homeassistant.reload_config_entry', soc, {})
+    boot = ('script.turn_on', 'script.marstek_battery_startup', {'variables': {'unit': unit}})
+    calls = run(recovery, ready, entity_id=soc)
+    check(calls == [reload, boot], "back after the reload: this battery's start-up routine only", str(calls))
+    calls = run(recovery, {}, entity_id=soc)
+    check(calls == [reload], 'still away: waits, so nothing is skipped', str(calls))
+    for entity in ready:
+        calls = run(recovery, dict(ready, **{entity: 'unavailable'}), entity_id=soc)
+        check(calls == [reload], f'waits for {entity}', str(calls))
+    wait = next((s for s in recovery['actions'] if 'wait_template' in s), {})
+    check(bool(wait) and 'timeout' not in wait, 'the wait never gives up')
+    check(recovery['mode'] == 'restart', 'a new dropout replaces the wait', recovery['mode'])
 
 print('\nboth batteries can trip at once:')
 for name, automation in (('thermal watchdog', thermal), ('low charge warning', low), ('charge limit', limit)):

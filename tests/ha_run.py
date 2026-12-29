@@ -21,6 +21,8 @@ def holds(cond, ctx):
     if kind == 'trigger':
         ids = cond['id'] if isinstance(cond['id'], list) else [cond['id']]
         return ctx['trigger'].get('id') in ids
+    if kind == 'state':
+        return ctx['states'](cond['entity_id']) == cond['state']
     if kind == 'template':
         return render(cond['value_template'], ctx) is True
     if kind == 'numeric_state':
@@ -64,13 +66,14 @@ def execute(steps, ctx, calls, refuse):
                 raise Refused(target)
 
 
-def run(automation, states, refuse=(), now=None, **trigger):
-    """The service calls one run makes, as (action, target entity, data)."""
+def run(automation, states, refuse=(), now=None, fields=None, **trigger):
+    """The service calls one automation or script run makes, as (action, target entity, data)."""
     ctx = ha.make_ctx(ha.build_state(states), now)
     ctx['trigger'] = trigger
+    ctx.update(fields or {})
     calls = []
     try:
-        execute(automation['actions'], ctx, calls, refuse)
+        execute(automation.get('actions', automation.get('sequence')), ctx, calls, refuse)
     except (Refused, Waiting):
         pass
     return calls

@@ -2,19 +2,19 @@
 
 So every write must be followed by a Force Mode command, and a write that is not
 starting a charge must be skipped unless the value really needs changing.
-Pass automation files as arguments to check copies other than automations/.
+Pass files as arguments to check copies other than automations/ and scripts/.
 """
 import pathlib
 import sys
 import yaml
 
-REGISTER = 'number.marstek_venus_modbus_charge_to_soc'
-MODE = 'select.marstek_venus_modbus_force_mode'
-RESTORE_GUARD = {'condition': 'numeric_state', 'entity_id': REGISTER, 'below': 100}
+REGISTER = '_charge_to_soc'
+# Battery A by name: the only unit anything here writes to.
+RESTORE_GUARD = {'condition': 'numeric_state', 'entity_id': 'number.marstek_venus_modbus_charge_to_soc', 'below': 100}
 
 
-def targets(step, entity):
-    return isinstance(step, dict) and step.get('target', {}).get('entity_id') == entity
+def target(step):
+    return str(step.get('target', {}).get('entity_id')) if isinstance(step, dict) else ''
 
 
 def sequences(node, guarded=False):
@@ -33,11 +33,13 @@ def sequences(node, guarded=False):
 def problems(path):
     doc = yaml.safe_load(path.read_text(encoding='utf-8'))
     found = []
-    for steps, guarded in sequences(doc.get('actions', [])):
+    for steps, guarded in sequences(doc.get('actions', doc.get('sequence', []))):
         for i, step in enumerate(steps):
-            if not targets(step, REGISTER):
+            if not target(step).endswith(REGISTER):
                 continue
-            modes = [s['data']['option'] for s in steps[i + 1:] if targets(s, MODE)]
+            # the Force Mode of the same battery
+            mode = target(step).replace('number.', 'select.', 1).replace(REGISTER, '_force_mode')
+            modes = [s['data']['option'] for s in steps[i + 1:] if target(s) == mode]
             where = f"write of {step['data']['value']!r}"
             if not modes:
                 found.append(f'{where} has no Force Mode command after it')
@@ -46,8 +48,8 @@ def problems(path):
     return found
 
 
-root = pathlib.Path(__file__).resolve().parent.parent / 'automations'
-paths = [pathlib.Path(a) for a in sys.argv[1:]] or sorted(root.glob('*.yaml'))
+root = pathlib.Path(__file__).resolve().parent.parent
+paths = [pathlib.Path(a) for a in sys.argv[1:]] or sorted(root.glob('automations/*.yaml')) + sorted(root.glob('scripts/*.yaml'))
 failed = 0
 for path in paths:
     for problem in problems(path):
