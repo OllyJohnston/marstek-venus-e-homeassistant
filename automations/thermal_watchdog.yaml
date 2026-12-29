@@ -50,6 +50,7 @@ actions:
       continue_on_error: true
     - data:
         title: 'Marstek Thermal Warning: Battery {{ battery }}'
-        message: Battery/Inverter temperature high. Control loop disabled and placed in standby.
+        message: Battery/Inverter temperature high. Stop, standby and RS485-off commands sent. Check that
+          Battery {{ battery }} has stopped.
       action: notify.persistent_notification
 mode: parallel

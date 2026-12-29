@@ -1,7 +1,7 @@
-# Zeroes the battery if the grid meter stops reporting.
+# Zeroes both batteries if the grid meter stops reporting.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Meter Failsafe
-description: Zeroes the battery if the grid meter stops reporting.
+description: Zeroes both batteries if the grid meter stops reporting.
 triggers:
 - trigger: state
   entity_id: binary_sensor.marstek_meter_healthy
@@ -13,44 +13,55 @@ conditions:
   entity_id: binary_sensor.marstek_meter_healthy
   state: 'off'
 actions:
+# An overnight charge already running is left alone, battery by battery.
 - variables:
-    now_min: '{{ now().hour * 60 + now().minute }}'
-    tou_charging: |-
-      {{ 32 <= (now_min | int(0)) < 328
-         and is_state('select.marstek_venus_modbus_force_mode', 'charge') }}
-- action: number.set_value
-  target:
-    entity_id: number.marstek_venus_modbus_set_discharge_power
-  data:
-    value: 0
+    in_window: '{{ 32 <= now().hour * 60 + now().minute < 328 }}'
+    tou_a: "{{ in_window and is_state('select.marstek_venus_modbus_force_mode', 'charge') }}"
+    tou_b: "{{ in_window and is_state('select.garage_marstek_battery_b_force_mode', 'charge') }}"
 - action: input_number.set_value
   target:
     entity_id: input_number.marstek_discharging_charging_power
   data:
     value: 0
-- choose:
-  - conditions:
-    - condition: template
-      value_template: '{{ not tou_charging }}'
+  continue_on_error: true
+- repeat:
+    for_each:
+    - marstek_venus_modbus
+    - garage_marstek_battery_b
     sequence:
+    - variables:
+        unit: '{{ repeat.item }}'
     - action: number.set_value
       target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
+        entity_id: number.{{ unit }}_set_discharge_power
       data:
         value: 0
-    - delay:
-        seconds: 1
-    - action: select.select_option
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: standby
+      continue_on_error: true
+    - if:
+      - condition: template
+        value_template: "{{ not (tou_a if unit == 'marstek_venus_modbus' else tou_b) }}"
+      then:
+      - action: number.set_value
+        target:
+          entity_id: number.{{ unit }}_set_charge_power
+        data:
+          value: 0
+        continue_on_error: true
+      - delay:
+          seconds: 1
+      - action: select.select_option
+        target:
+          entity_id: select.{{ unit }}_force_mode
+        data:
+          option: standby
+        continue_on_error: true
 - action: persistent_notification.create
   data:
     notification_id: marstek_meter_failsafe
     title: Marstek meter failsafe
     message: Grid meter unhealthy (last voltage update more than 180 s ago, or a grid meter entity is
-      unavailable). Discharge stopped and the net target zeroed.{% if tou_charging %} Overnight TOU charge
-      left running.{% endif %} Recovers automatically after 60 s of good readings.
+      unavailable). Stop commands sent to both batteries and the net target zeroed.{% if tou_a %} Overnight TOU charge
+      left running on Battery A.{% endif %}{% if tou_b %} Overnight TOU charge left running on
+      Battery B.{% endif %} Recovers automatically after 60 s of good readings.
 mode: single
 max_exceeded: silent

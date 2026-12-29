@@ -1,7 +1,8 @@
-# Reloads the Modbus integration if the battery goes unavailable.
+# Reloads Battery A's Modbus connection if it goes unavailable, then restores control of it.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Modbus Auto-Recovery Watchdog
-description: Reloads the Modbus integration if the battery goes unavailable.
+description: Reloads the Modbus integration if the battery goes unavailable, and restores RS485 control
+  once it answers again, however long that takes.
 triggers:
 - trigger: state
   entity_id: sensor.marstek_venus_modbus_battery_soc
@@ -16,9 +17,18 @@ actions:
     entity_id: sensor.marstek_venus_modbus_battery_soc
 - delay:
     seconds: 5
+# No timeout: giving up would leave RS485 off and the boot routine unrun.
+- wait_template: >-
+    {{ has_value('switch.marstek_venus_modbus_rs485_control_mode')
+       and has_value('select.marstek_venus_modbus_force_mode')
+       and has_value('number.marstek_venus_modbus_max_charge_power')
+       and has_value('number.marstek_venus_modbus_max_discharge_power')
+       and has_value('number.marstek_venus_modbus_set_charge_power')
+       and has_value('number.marstek_venus_modbus_set_discharge_power') }}
 - action: switch.turn_on
   target:
     entity_id: switch.marstek_venus_modbus_rs485_control_mode
+  continue_on_error: true
 - action: automation.trigger
   target:
     entity_id: automation.marstek_enable_rs485_control_device_limits

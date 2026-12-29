@@ -1,0 +1,46 @@
+# Reloads Battery B's Modbus connection if it goes unavailable, and reapplies its power limits.
+# Separate from Battery A's so that neither can hold up the other.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek Modbus Auto-Recovery Watchdog: Battery B'
+description: Reloads Battery B's Modbus connection if it goes unavailable, and reapplies its power
+  limits when it answers again. Leaves RS485 and the mode alone, as nothing drives B yet.
+triggers:
+- trigger: state
+  entity_id: sensor.garage_marstek_battery_b_battery_soc
+  to:
+  - unavailable
+  - unknown
+  for:
+    seconds: 60
+  id: dropout
+- trigger: state
+  entity_id: number.garage_marstek_battery_b_max_charge_power
+  from:
+  - unavailable
+  - unknown
+  not_to:
+  - unavailable
+  - unknown
+  id: back
+actions:
+- choose:
+  - conditions:
+    - condition: trigger
+      id: back
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.garage_marstek_battery_b_max_charge_power
+      data:
+        value: 1100
+      continue_on_error: true
+    - action: number.set_value
+      target:
+        entity_id: number.garage_marstek_battery_b_max_discharge_power
+      data:
+        value: 600
+  default:
+  - action: homeassistant.reload_config_entry
+    target:
+      entity_id: sensor.garage_marstek_battery_b_battery_soc
+mode: queued

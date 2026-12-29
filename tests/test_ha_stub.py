@@ -63,6 +63,11 @@ expect("{{ states['sensor.nope'] is none }}", True)
 expect("{{ states['sensor.x'] is none }}", False, {'sensor.x': 'unavailable'})
 expect("{{ states('sensor.nope') }}", 'unknown')
 
+print('\nhas_value is false without a reading:')
+expect("{{ has_value('sensor.x') }}", True, {'sensor.x': 'off'})
+for states in ({}, {'sensor.x': 'unknown'}, {'sensor.x': 'unavailable'}):
+    expect("{{ has_value('sensor.x') }}", False, states)
+
 print('\nclock is London local:')
 expect('{{ now().day }}', 2)
 expect("{{ today_at('04:15').strftime('%d %H:%M %z') }}", '02 04:15 +0100')

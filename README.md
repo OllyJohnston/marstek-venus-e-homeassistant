@@ -44,7 +44,7 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
 ## Second battery (in progress on this branch)
 
-Only the safety automations handle two batteries so far: `thermal_watchdog`, `low_charge_warning` and `charge_limit`. Nothing here charges or discharges the second one.
+Only the safety automations handle two batteries so far: `thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery` and `modbus_recovery_b`. Nothing here charges or discharges the second one.
 
 Add the second battery as another entry of the integration. The automations expect its entity IDs to start `garage_marstek_battery_b_`, for example `sensor.garage_marstek_battery_b_battery_soc`. That is how Home Assistant builds them for a device named "Marstek Battery B" in an area called Garage, so if your names differ, rename the IDs or change the prefix in these files. The first battery keeps its `marstek_venus_modbus_` IDs.
 
@@ -76,7 +76,7 @@ Add the second battery as another entry of the integration. The automations expe
    Also enable any entity in `prerequisites.txt` that your integrations leave disabled.
 4. Restart, then create each automation: new automation, three-dot menu, **Edit in YAML**, paste. Keep the alias, because other automations refer to the entity IDs made from it.
 5. Create the script with the ID `marstek_manual_100_calibration_charge_start`.
-6. Enable the safety automations first (`low_charge_warning`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`), then the rest.
+6. Enable the safety automations first (`low_charge_warning`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, and `modbus_recovery_b` if you have a second battery), then the rest.
 7. Run **Marstek Enable RS485 Control + Device Limits** once by hand (or restart again). Until it has run, RS485 control may be off and nothing will happen.
 
 ## Change these for your home

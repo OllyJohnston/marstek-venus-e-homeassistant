@@ -1,4 +1,4 @@
-"""Thermal, low-charge and charge-limit automations act on the battery that needs it.
+"""Thermal, low-charge, charge-limit and recovery automations act on the battery that needs it.
 
 Battery A keeps the marstek_venus_modbus entity IDs, Battery B uses
 garage_marstek_battery_b.  A fault on one must send nothing to the other.
@@ -10,6 +10,7 @@ import yaml
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ha_stub as ha
+from ha_run import device, notices, render, run
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 UNITS = {'A': 'marstek_venus_modbus', 'B': 'garage_marstek_battery_b'}
@@ -25,76 +26,6 @@ def check(ok, name, detail=''):
 
 def load(name):
     return yaml.safe_load((ROOT / 'automations' / f'{name}.yaml').read_text(encoding='utf-8'))
-
-
-# --- just enough of Home Assistant's action runner for these automations -----
-def render(value, ctx):
-    if isinstance(value, str) and ('{{' in value or '{%' in value):
-        return ha.native(ha.ENV.from_string(value).render(**ctx))
-    return value
-
-
-def holds(cond, ctx):
-    kind = cond['condition']
-    if kind == 'trigger':
-        ids = cond['id'] if isinstance(cond['id'], list) else [cond['id']]
-        return ctx['trigger'].get('id') in ids
-    if kind == 'template':
-        return render(cond['value_template'], ctx) is True
-    if kind == 'numeric_state':
-        states = ctx['states']
-        read = lambda v: states(v) if isinstance(v, str) else v
-        value = read(cond['entity_id'])
-        bounds = [(read(cond[k]), k) for k in ('above', 'below') if k in cond]
-        if not ha.is_number(value) or not all(ha.is_number(b) for b, _ in bounds):
-            return False
-        return all(float(value) > float(b) if k == 'above' else float(value) < float(b)
-                   for b, k in bounds)
-    raise NotImplementedError(kind)
-
-
-class Refused(Exception):
-    """A device write that Home Assistant rejects, which ends the run."""
-
-
-def execute(steps, ctx, calls, refuse=()):
-    for step in steps:
-        if 'variables' in step:
-            for key, value in step['variables'].items():
-                ctx[key] = render(value, ctx)
-        elif 'if' in step:
-            if all(holds(c, ctx) for c in step['if']):
-                execute(step['then'], ctx, calls, refuse)
-        elif 'choose' in step:
-            for branch in step['choose']:
-                if all(holds(c, ctx) for c in branch['conditions']):
-                    execute(branch['sequence'], ctx, calls, refuse)
-                    break
-        else:
-            target = render(step.get('target', {}).get('entity_id'), ctx)
-            data = {k: render(v, ctx) for k, v in step.get('data', {}).items()}
-            calls.append((step['action'], target, data))
-            if target in refuse and not step.get('continue_on_error'):
-                raise Refused(target)
-
-
-def run(automation, states, refuse=(), **trigger):
-    ctx = ha.make_ctx(ha.build_state(states))
-    ctx['trigger'] = trigger
-    calls = []
-    try:
-        execute(automation['actions'], ctx, calls, refuse)
-    except Refused:
-        pass
-    return calls
-
-
-def device(calls):
-    return [c for c in calls if c[1] is not None]
-
-
-def notices(calls):
-    return [c[2] for c in calls if c[1] is None]
 
 
 def watched(automation, trigger_id):
@@ -123,6 +54,10 @@ for unit, prefix in UNITS.items():
         ], f'{trigger_id} stops Battery {unit} only', str([c[1] for c in device(calls)]))
         check(any(f'Battery {unit}' in n.get('title', '') for n in notices(calls)),
               f'{trigger_id} warning names Battery {unit}')
+        message = notices(calls)[0].get('message', '') if notices(calls) else ''
+        check('commands sent' in message and f'Check that Battery {unit} has stopped' in message
+              and 'disabled' not in message and 'placed in standby' not in message,
+              f'{trigger_id} warning says what was sent, not that it worked', message)
 print()
 check(run(thermal, {}, platform=None) == [], 'thermal watchdog run by hand does nothing')
 
@@ -193,6 +128,67 @@ for unit, prefix in UNITS.items():
         got = run(thermal, {}, refuse=(target,), **trigger)
         check(got == normal, f'thermal watchdog, Battery {unit}: {target} refused',
               f'{len(got)} of {len(normal)} actions ran')
+
+# --- Modbus auto-recovery: one automation each, so neither can hold up the other
+gone = ['unavailable', 'unknown']
+
+
+def dropout_trigger(automation, entity):
+    spec = next((t for t in automation['triggers'] if t.get('entity_id') == entity), {})
+    check(spec.get('to') == gone and spec.get('for') == {'seconds': 60}, f'watches {entity} gone for 60 s')
+    return spec
+
+
+print('\nModbus recovery, Battery A:')
+recovery = load('modbus_recovery')
+a = 'marstek_venus_modbus'
+soc_a = f'sensor.{a}_battery_soc'
+dropout_trigger(recovery, soc_a)
+check(len(recovery['triggers']) == 1, 'a short blip cannot run it: the 60 s dropout is the only trigger')
+# Everything the boot routine writes, answering again.
+ready = {f'switch.{a}_rs485_control_mode': 'off', f'select.{a}_force_mode': 'standby',
+         f'number.{a}_max_charge_power': '1100', f'number.{a}_max_discharge_power': '600',
+         f'number.{a}_set_charge_power': '0', f'number.{a}_set_discharge_power': '0'}
+reload_a = ('homeassistant.reload_config_entry', soc_a, {})
+restore = [
+    ('switch.turn_on', f'switch.{a}_rs485_control_mode', {}),
+    ('automation.trigger', 'automation.marstek_enable_rs485_control_device_limits', {}),
+]
+calls = run(recovery, ready, entity_id=soc_a)
+check(calls == [reload_a] + restore, 'back after the reload: RS485 on, boot routine', str(calls))
+calls = run(recovery, {}, entity_id=soc_a)
+check(calls == [reload_a], 'still away: waits, so nothing is skipped', str(calls))
+for entity in ready:
+    calls = run(recovery, dict(ready, **{entity: 'unavailable'}), entity_id=soc_a)
+    check(calls == [reload_a], f'waits for {entity}', str(calls))
+wait = next((s for s in recovery['actions'] if 'wait_template' in s), {})
+check(bool(wait) and 'timeout' not in wait, 'the wait never gives up')
+calls = run(recovery, ready, refuse=(f'switch.{a}_rs485_control_mode',), entity_id=soc_a)
+check(calls == [reload_a] + restore, 'RS485 refused: the boot routine still runs', str(calls))
+check(recovery['mode'] == 'restart', 'a new dropout replaces the wait', recovery['mode'])
+
+print('\nModbus recovery, Battery B:')
+recovery_b = load('modbus_recovery_b')
+b = 'garage_marstek_battery_b'
+soc_b = f'sensor.{b}_battery_soc'
+spec = dropout_trigger(recovery_b, soc_b)
+calls = run(recovery_b, {}, id=spec.get('id'), entity_id=soc_b)
+check(calls == [('homeassistant.reload_config_entry', soc_b, {})],
+      'dropout: reload only, A and its boot routine untouched', str(calls))
+
+# The limits go on when B answers again, however long it was away.
+entity = f'number.{b}_max_charge_power'
+spec = next((t for t in recovery_b['triggers'] if t.get('entity_id') == entity), {})
+check(spec.get('from') == gone and spec.get('not_to') == gone and 'for' not in spec,
+      'watches for Battery B coming back', str(spec))
+back = run(recovery_b, {}, id=spec.get('id'), entity_id=entity)
+check(back == [
+    ('number.set_value', f'number.{b}_max_charge_power', {'value': 1100}),
+    ('number.set_value', f'number.{b}_max_discharge_power', {'value': 600}),
+], 'Battery B back: power limits only', str(back))
+got = run(recovery_b, {}, refuse=(entity,), id=spec.get('id'), entity_id=entity)
+check(got == back, 'a refused limit does not skip the other', str(got))
+check(recovery_b['mode'] == 'queued', 'the dropout and the return run in turn', recovery_b['mode'])
 
 print('\nboth batteries can trip at once:')
 for name, automation in (('thermal watchdog', thermal), ('low charge warning', low), ('charge limit', limit)):

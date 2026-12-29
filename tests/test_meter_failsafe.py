@@ -5,6 +5,7 @@ import sys
 import yaml
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ha_stub
+from ha_run import device, notices, run
 BASE = pathlib.Path(__file__).resolve().parent.parent
 CONFIG = BASE / 'packages/marstek_control.yaml'
 FAILSAFE = BASE / 'automations/meter_failsafe.yaml'
@@ -24,30 +25,6 @@ def ok(cond, label, detail=''):
     else:
         print(f'  FAIL  {label}   {detail}')
         failed.append(label)
-
-def flatten(seq, out=None):
-    out = [] if out is None else out
-    for a in seq or []:
-        if isinstance(a, dict):
-            out.append(a)
-            for v in a.values():
-                if isinstance(v, list):
-                    flatten(v, out)
-    return out
-
-def writes(seq):
-    out = []
-    for a in flatten(seq):
-        act = a.get('action')
-        if not isinstance(act, str):
-            continue
-        tgt = a.get('target', {}).get('entity_id')
-        data = a.get('data', {})
-        if act.endswith('set_value'):
-            out.append((act, tgt, data.get('value')))
-        elif act == 'select.select_option':
-            out.append((act, tgt, data.get('option')))
-    return out
 
 class Keep(yaml.SafeLoader):
     pass
@@ -99,14 +76,45 @@ def main():
     ok(render(ages={V: 600}, upd_ages={V: 2}) is True, 'unchanged value for 10 min but still being WRITTEN -> healthy')
     ok(render(ages={V: 600}, upd_ages={V: 600}) is False, 'unchanged value and no writes at all -> UNHEALTHY')
     print('\n2. Marstek Meter Failsafe')
-    w = writes(fail.get('actions'))
-    ok(('number.set_value', 'number.marstek_venus_modbus_set_discharge_power', 0) in w, 'zeroes the discharge power')
-    ok(('number.set_value', 'number.marstek_venus_modbus_set_charge_power', 0) in w, 'zeroes the charge power')
-    ok(('select.select_option', 'select.marstek_venus_modbus_force_mode', 'standby') in w, 'commands force_mode standby')
-    ok(('input_number.set_value', 'input_number.marstek_discharging_charging_power', 0) in w, "zeroes the loop's net target")
-    flat = str(fail)
-    ok('32 <= ' in flat and '< 328' in flat, 'TOU window guard present (00:32-05:28)')
-    ok('not tou_charging' in flat, 'the standby is skipped while TOU charging')
+    units = {'A': 'marstek_venus_modbus', 'B': 'garage_marstek_battery_b'}
+    helper = ('input_number.set_value', 'input_number.marstek_discharging_charging_power', {'value': 0})
+
+    def stop(prefix):
+        return [('number.set_value', f'number.{prefix}_set_discharge_power', {'value': 0}),
+                ('number.set_value', f'number.{prefix}_set_charge_power', {'value': 0}),
+                ('select.select_option', f'select.{prefix}_force_mode', {'option': 'standby'})]
+
+    def trip(hhmm, charging=(), refuse=()):
+        hour, minute = map(int, hhmm.split(':'))
+        states = {f'select.{p}_force_mode': 'charge' if u in charging else 'standby' for u, p in units.items()}
+        return run(fail, states, refuse=refuse, now=dt.datetime(2026, 12, 29, hour, minute, tzinfo=ha_stub.LDN))
+
+    def left_charging(calls, unit):
+        sent = device(calls)
+        discharge, charge, standby = stop(units[unit])
+        return discharge in sent and charge not in sent and standby not in sent
+
+    day = trip('08:00')
+    ok(sorted(map(str, device(day))) == sorted(map(str, stop(units['A']) + stop(units['B']) + [helper])),
+       'stops both batteries and zeroes the net target', str(device(day)))
+    ok('left running' not in notices(day)[0]['message'], 'no charge reported as left running')
+    message = notices(day)[0]['message']
+    ok('Stop commands sent to both batteries' in message and 'stopped' not in message,
+       'the notice says what was sent, not that it worked', message)
+    for hhmm, keeps in (('00:31', False), ('00:32', True), ('05:27', True), ('05:28', False), ('08:00', False)):
+        calls = trip(hhmm, charging=('A', 'B'))
+        ok(all(left_charging(calls, u) is keeps for u in units),
+           f"{hhmm}: a charging battery is {'left charging' if keeps else 'stopped'}")
+    for unit, other in (('A', 'B'), ('B', 'A')):
+        calls = trip('02:00', charging=(unit,))
+        message = notices(calls)[0]['message']
+        ok(left_charging(calls, unit) and all(c in device(calls) for c in stop(units[other])),
+           f'overnight, only the charging Battery {unit} is left running')
+        ok(f'left running on Battery {unit}' in message and f'Battery {other}' not in message,
+           f'the notice names Battery {unit} only', message)
+    for _, target, _ in device(day):
+        got = trip('08:00', refuse=(target,))
+        ok(got == day, f'{target} refused: everything else still happens', f'{len(got)} of {len(day)}')
     ok(fail.get('mode') == 'single', 'mode is single')
     trig = str(fail.get('triggers'))
     ok('binary_sensor.marstek_meter_healthy' in trig, 'triggers on the health sensor')

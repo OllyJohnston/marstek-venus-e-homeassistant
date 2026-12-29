@@ -100,7 +100,7 @@ def make_ctx(S, now=None):
         hour, minute = (int(part) for part in str(t).split(':')[:2])
         return now.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
-    return {'states': S, 'is_state': lambda e, v: S(e) == v, 'state_attr': lambda e, a: None, 'now': lambda: now, 'utcnow': lambda: now.astimezone(_dt.timezone.utc), 'today_at': today_at, 'float': to_float, 'int': to_int, 'is_number': is_number, 'min': min, 'max': max, 'abs': abs, 'round': round, 'str': str, 'len': len, 'timedelta': _dt.timedelta, 'as_timestamp': as_timestamp, 'timestamp_custom': timestamp_custom}
+    return {'states': S, 'is_state': lambda e, v: S(e) == v, 'has_value': lambda e: S(e) not in ('unknown', 'unavailable'), 'state_attr': lambda e, a: None, 'now': lambda: now, 'utcnow': lambda: now.astimezone(_dt.timezone.utc), 'today_at': today_at, 'float': to_float, 'int': to_int, 'is_number': is_number, 'min': min, 'max': max, 'abs': abs, 'round': round, 'str': str, 'len': len, 'timedelta': _dt.timedelta, 'as_timestamp': as_timestamp, 'timestamp_custom': timestamp_custom}
 
 def load_spec(path):
     raw = open(path, encoding='utf-8').read()
