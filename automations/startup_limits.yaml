@@ -64,13 +64,6 @@ actions:
     sequence:
     - action: number.set_value
       target:
-        entity_id: number.marstek_venus_modbus_charge_to_soc
-      data:
-        value: '{{ states(''sensor.marstek_overnight_target_soc'') | int(100) }}'
-    - delay:
-        seconds: 1
-    - action: number.set_value
-      target:
         entity_id: number.marstek_venus_modbus_set_charge_power
       data:
         value: 0
@@ -97,11 +90,23 @@ actions:
       target:
         entity_id: automation.marstek_overnight_tou_charge
   default:
-  - action: number.set_value
-    target:
+  - if:
+    - condition: numeric_state
       entity_id: number.marstek_venus_modbus_charge_to_soc
-    data:
-      value: 100
+      below: 100
+    then:
+    - action: number.set_value
+      target:
+        entity_id: number.marstek_venus_modbus_charge_to_soc
+      data:
+        value: 100
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.marstek_venus_modbus_force_mode
+      data:
+        option: standby
   - delay:
       seconds: 1
   - action: number.set_value

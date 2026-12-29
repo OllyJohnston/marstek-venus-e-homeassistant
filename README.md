@@ -40,6 +40,8 @@ When you add the Marstek Venus Modbus integration:
 
 Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
+**Writing Charge to SoC starts a charge**, even if you write the value it already has, and Force Mode still reads `standby` while it does it. Sending a Force Mode command stops it. If you add your own automations, follow every write with one.
+
 ## Folder layout
 
 | Folder | Contents |
