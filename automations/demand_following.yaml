@@ -1,7 +1,8 @@
 # Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
-# With two batteries the secondary takes the solar and the primary covers the load, until the
-# primary is nearly empty and the secondary does both (sensor.marstek_serving). The other is stood
-# down before either is driven. With the picker on A only, every role is Battery A.
+# With two batteries the secondary takes the solar, then the primary once the secondary is full. The
+# primary covers the load until it is nearly empty and the secondary takes over
+# (sensor.marstek_serving). The other is stood down before either is driven. With the picker on
+# A only, every role is Battery A.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Demand-Following
 description: Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
@@ -17,13 +18,27 @@ variables:
     garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
   dis_unit: |-
     {{ states('sensor.marstek_serving') }}
+  # The secondary takes the solar. Once it is full the surplus goes to the primary instead, if that
+  # can be driven and is not full itself.
   chg_unit: |-
-    {{ states('sensor.marstek_secondary') }}
+    {% set p = states('sensor.marstek_primary') %}
+    {% set s = states('sensor.marstek_secondary') %}
+    {% set full = {units[0]: 'binary_sensor.marstek_battery_a_full',
+                   units[1]: 'binary_sensor.marstek_battery_b_full'} %}
+    {% set soc = states('sensor.' ~ p ~ '_battery_soc') %}
+    {% set raw = states('number.' ~ p ~ '_charge_to_soc') | float(100) %}
+    {{ p if p != s and p in units and s in units
+             and is_state(full[s], 'on') and not is_state(full[p], 'on')
+             and is_number(soc) and soc | float < (100 if raw <= 10 else raw)
+             and is_state('switch.' ~ p ~ '_rs485_control_mode', 'on')
+             and has_value('select.' ~ p ~ '_force_mode')
+         else s }}
 conditions:
 # Both roles reading Battery B happens only while the picker is part way through a change.
 - condition: template
   value_template: |-
-    {{ dis_unit in units and chg_unit in units and not (states('sensor.marstek_primary') == units[1] and chg_unit == units[1]) }}
+    {{ dis_unit in units and chg_unit in units
+       and not (states('sensor.marstek_primary') == units[1] and states('sensor.marstek_secondary') == units[1]) }}
 - condition: template
   value_template: |-
     {{ has_value('sensor.marstek_grid_w')
@@ -65,7 +80,13 @@ actions:
       10
       {% endif %}
     trim_gate: 12
-    effective_chg_threshold: 10
+    # Below this surplus the inverter costs more than the charge stores: it takes 40 W to start
+    # a charge, and the charge stops when the surplus falls under 30 W.
+    min_start_w: 40
+    min_hold_w: 30
+    effective_chg_threshold: |-
+      {{ min_hold_w if is_state('select.' ~ chg_unit ~ '_force_mode', 'charge')
+           and (states('number.' ~ chg_unit ~ '_set_charge_power') | int(0)) >= min_hold_w else min_start_w }}
     chg_inv_state: |-
       {{ states('sensor.' ~ chg_unit ~ '_inverter_state') | lower }}
     dis_inv_state: |-
@@ -86,12 +107,14 @@ actions:
       {% set entity = states['number.' ~ dis_unit ~ '_set_discharge_power'] %} {{ (now() - entity.last_changed).total_seconds() if entity else 9999 }}
     dis_time_since_chg: |-
       {% set entity = states['number.' ~ dis_unit ~ '_set_charge_power'] %} {{ (now() - entity.last_changed).total_seconds() if entity else 9999 }}
-    # Taking over from a primary that is still serving counts as already discharging, so a small
-    # load is not dropped at the handover.
+    # Taking over from a battery that is still discharging counts as already discharging, so a
+    # small load is not dropped at a handover in either direction.
     taking_over: |-
-      {% set p = states('sensor.marstek_primary') %} {{ dis_unit != p
-         and states('select.' ~ p ~ '_force_mode') | lower == 'discharge'
-         and (states('number.' ~ p ~ '_set_discharge_power') | float(0)) > 0 }}
+      {% set p = states('sensor.marstek_primary') %} {% set s = states('sensor.marstek_secondary') %}
+      {% set other = s if dis_unit == p else p %}
+      {{ p != s and other != dis_unit
+         and states('select.' ~ other ~ '_force_mode') | lower == 'discharge'
+         and (states('number.' ~ other ~ '_set_discharge_power') | float(0)) > 0 }}
     dis_is_discharging: |-
       {{ dis_inv_state == 'discharge' or dis_force_mode == 'discharge' or (cur_dis_set | int(0)) > 0
          or taking_over | bool }}
@@ -148,22 +171,27 @@ actions:
     current_power: '{{ -(expected_ac | float(0)) }}'
     delta: '{{ absolute_target - current_power }}'
     gain: '{{ 0.5 if ((delta | float(0)) | abs) <= 150 else 1.0 }}'
+    # With both batteries full, neither is topped up until one reads 2 % down.
+    both_full: |-
+      {{ states('sensor.marstek_primary') != states('sensor.marstek_secondary')
+         and is_state('binary_sensor.marstek_battery_a_full', 'on')
+         and is_state('binary_sensor.marstek_battery_b_full', 'on') }}
     tgt_charge: |-
-      {% if chg_soc >= (target_soc | float(100)) or is_overnight_idle %}
+      {% if chg_soc >= (target_soc | float(100)) or is_overnight_idle or both_full | bool %}
         0
-      {% elif chg_force_mode == 'charge' and (cur_chg_set | int(0)) >= (effective_chg_threshold | int(10)) %}
-        {% if delta > (deadband | float(8)) %}
+      {% elif chg_force_mode == 'charge' and (cur_chg_set | int(0)) >= (min_hold_w | int) %}
+        {# Stop on the surplus measured now, not on the trimmed setpoint, which lags it. #}
+        {% if -(absolute_target | float(0)) < (min_hold_w | float) %}
+          0
+        {% elif (delta | float(0)) | abs > (deadband | float(8)) %}
           {% set target = (cur_chg_set | float(0)) - ((delta | float(0)) * (gain | float(1))) %}
-          {{ [target | round(0) | int, chg_cap | int] | min if target >= (effective_chg_threshold | float(10)) else 0 }}
-        {% elif delta < -(deadband | float(8)) %}
-          {% set target = (cur_chg_set | float(0)) - ((delta | float(0)) * (gain | float(1))) %}
-          {{ [target | round(0) | int, chg_cap | int] | min }}
+          {{ [target | round(0) | int, chg_cap | int] | min if target >= (min_hold_w | float) else 0 }}
         {% else %}
           {{ cur_chg_set | int(0) }}
         {% endif %}
       {% else %}
         {% set available_surplus = -((absolute_target | float(0))) %}
-        {% if available_surplus >= (effective_chg_threshold | float(10)) %}
+        {% if available_surplus >= (min_start_w | float) %}
           {{ [available_surplus | round(0) | int, chg_cap | int] | min }}
         {% else %}
           0

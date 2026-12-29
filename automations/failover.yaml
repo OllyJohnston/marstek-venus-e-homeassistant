@@ -1,24 +1,30 @@
-# Switches the house to the secondary battery before the primary runs out.
+# Hands the house to the other battery before the one covering it runs out.
 # Paste into a new automation (Edit in YAML).
 alias: 'Marstek Failover: Primary Empty'
 description: >-
-  Records that today's primary is down to 12.50 %, so that the secondary covers the house from
-  then until 00:31. Does nothing with one battery, or if the secondary has no more to give.
+  Records which battery is down to 12.50 %, so that the other covers the house from then until
+  00:31. The secondary takes over from the primary. The primary takes the house back if solar
+  overflow has put it to 15.00 % by the time the secondary runs down. Does nothing with one
+  battery, or if the other has no more to give.
 triggers:
 - trigger: template
   # Time to switch. Also the condition, before and after the wait.
   value_template: &empty >-
     {% set p = states('sensor.marstek_primary') %}
     {% set s = states('sensor.marstek_secondary') %}
+    {% set covering = states('sensor.marstek_serving') %}
+    {% set spare = s if covering == p else p %}
     {% set day = (now() - timedelta(minutes=31)).toordinal() %}
-    {% set soc = states('sensor.' ~ p ~ '_battery_soc') %}
-    {% set other = states('sensor.' ~ s ~ '_battery_soc') %}
+    {% set soc = states('sensor.' ~ covering ~ '_battery_soc') %}
+    {% set other = states('sensor.' ~ spare ~ '_battery_soc') %}
+    {# One that ran down today needs more than a trickle before it is handed the house again. #}
+    {% set ran_down = states('input_text.marstek_failover_latch') == day ~ ':' ~ spare %}
     {# Not overnight: the new day's primary may be empty until it has been charged. #}
     {{ (now() >= today_at('05:30') or now() < today_at('00:30'))
        and p != s and s in ['marstek_venus_modbus', 'garage_marstek_battery_b']
+       and covering in [p, s]
        and is_number(soc) and soc | float <= 12.5
-       and is_number(other) and other | float > 12.5
-       and states('input_text.marstek_failover_latch') != day ~ ':' ~ p }}
+       and is_number(other) and (other | float >= 15 if ran_down else other | float > 12.5) }}
 # A restart, or the roles swapping onto an empty battery, raises no new edge.
 - trigger: time_pattern
   minutes: /1
@@ -37,6 +43,6 @@ actions:
       entity_id: input_text.marstek_failover_latch
     data:
       value: >-
-        {{ (now() - timedelta(minutes=31)).toordinal() }}:{{ states('sensor.marstek_primary') }}
+        {{ (now() - timedelta(minutes=31)).toordinal() }}:{{ states('sensor.marstek_serving') }}
 mode: single
 max_exceeded: silent

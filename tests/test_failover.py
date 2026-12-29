@@ -74,11 +74,14 @@ class Clock:
 
 
 def fire(primary=A, soc="12.4", other="60", now=at(7), then=None, latch="unknown", secondary=None):
+    """`soc` is the charge of the battery covering the house, `other` the one that could take over."""
     second = secondary or (B if primary == A else A)
+    covering = serving(now, primary, second, latch)
+    spare = second if covering == primary else primary
     values = {"sensor.marstek_primary": primary, "sensor.marstek_secondary": second, LATCH: latch,
-              f"sensor.{primary}_battery_soc": soc}
-    if second != primary:
-        values[f"sensor.{second}_battery_soc"] = other
+              "sensor.marstek_serving": covering, f"sensor.{covering}_battery_soc": soc}
+    if spare != covering:
+        values[f"sensor.{spare}_battery_soc"] = other
     if not allowed(failover, values, now=now):
         return [], 0
     clock = Clock(now, then or {})
@@ -104,8 +107,20 @@ for other, want in (("12.5", False), ("12.0", False), ("12.6", True), ("unavaila
     check(bool(wrote) is want, f"secondary at {other}: {'latched' if want else 'primary carries on'}", str(wrote))
 check(fire(secondary=A)[0] == [], "A only: nothing to switch to")
 check(fire(then={f"sensor.{A}_battery_soc": "13.0"})[0] == [], "recovered within the 60 s: not latched")
-check(fire(latch=key(7, A))[0] == [], "already latched: nothing written")
+check(fire(latch=key(7, A), soc="60", other="12.4")[0] == [], "switched and well charged: nothing written")
 check(fire(latch=key(6, A))[0] == latches(), "yesterday's latch does not count")
+
+print("\nthe primary taking the house back:")
+for unit, spare in ((A, B), (B, A)):
+    for other, want in (("14.9", False), ("15.00", True), ("40", True), ("unavailable", False)):
+        wrote, _ = fire(primary=unit, latch=key(7, unit), other=other)
+        check(wrote == (latches(unit=spare) if want else []),
+              f"{NAMES[spare]} dry, {NAMES[unit]} refilled to {other}: {'takes back' if want else 'not yet'}", str(wrote))
+    for other, want in (("14.9", False), ("15", True)):
+        wrote, _ = fire(primary=unit, latch=key(7, spare), other=other)
+        check(wrote == (latches(unit=unit) if want else []),
+              f"after taking back, {NAMES[spare]} needs 15.00 % to have it again: {other}", str(wrote))
+check(fire(latch=key(7, A), other="12.4")[0] == [], "both dry: nothing written")
 
 print("\nonly while the loop is covering the house (a new primary can be empty before it is charged):")
 for now, day, want in ((at(8, 0, 10), 7, True), (at(8, 0, 31), None, False), (at(8, 3, 0), None, False),

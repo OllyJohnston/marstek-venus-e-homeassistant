@@ -6,7 +6,7 @@ Automations that run one Marstek Venus E 3.0 (5.12 kWh) over Modbus, with a chea
 
 ## What it does
 
-- Follows the house load from a grid meter, discharging up to 600 W and soaking up solar surplus.
+- Follows the house load from a grid meter, discharging up to 600 W and soaking up solar surplus. A solar charge starts at 40 W of surplus and stops under 30 W, because below that the inverter uses more than the charge stores.
 - Charges between 00:30 and 05:30 at the lowest power that reaches the target in time. At a 100 % target it aims to finish by 04:15 and stays in charge mode so the cells can balance.
 - Works out the overnight target from the solar forecast and the type of day.
 - Stops discharging at 12 %, limits charging when the cells are cold or hot, and stands the battery down if the meter stops reporting.
@@ -44,7 +44,9 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
 ## Second battery (in progress on this branch)
 
-So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, `modbus_recovery_b` and `circuit_backstop`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. `overnight_charge` is written for both and likewise only tested in simulation (see below). `free_power_hour` is written for both too, also only tested in simulation (see Free-electricity window). When the primary is down to 12.50 % the `failover` automation hands the house to the secondary until 00:31 (`sensor.marstek_serving` says which is covering it), only if the secondary has more than that. A primary that cannot be reached or used is not yet covered, so leave the picker on **A only**.
+So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, `modbus_recovery_b` and `circuit_backstop`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, then the primary once the secondary is full (see below); the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. `overnight_charge` is written for both and likewise only tested in simulation (see below). `free_power_hour` is written for both too, also only tested in simulation (see Free-electricity window). When the primary is down to 12.50 % the `failover` automation hands the house to the secondary until 00:31 (`sensor.marstek_serving` says which is covering it), only if the secondary has more than that. If the secondary then runs down as well, the primary takes the house back, provided overflow has put it to 15.00 %. A primary that cannot be reached or used is not yet covered, so leave the picker on **A only**.
+
+Solar overflow: when the secondary reaches its Charge to SoC, the surplus charges the primary instead of being exported, and goes back once the secondary reads 2 % under it (below 98 %). `Marstek Battery A Full` and `B Full` in the package remember this across a restart. With both full, the surplus exports, and neither is topped up until one reads below 98 %.
 
 `circuit_backstop` is for two batteries on one circuit: if together they draw more than 1600 W it cuts the one that is not primary, then the primary, and says so in a notification. A battery that drops offline while charging is assumed to draw 1100 W until it is back. It relies on the two `charge claim` sensors in `packages/marstek_control.yaml`. It has only been tested in simulation, and it is a software check, not a substitute for suitable wiring.
 
@@ -95,6 +97,7 @@ Add the second battery as another entry of the integration. The automations expe
 | Two-battery charging | 1600 W together, 1100 W each, secondary up to 50 % | `overnight_charge` (`circuit_limit_w`, `unit_limit_w`) and Marstek Secondary Night Target. `free_power_hour` charges one at a time, so stays within them |
 | Calibration charge power | 800 W | `scripts/calibration_charge_start.yaml` |
 | Battery size | 5 kWh usable basis: 50 Wh per point, 20 points per kWh | `overnight_charge` and Overnight Target SoC |
+| Solar charging threshold | starts at 40 W of surplus, stops under 30 W | `demand_following` (`min_start_w`, `min_hold_w`) |
 | Minimum charge level | 12 % | `demand_following` (`base_floor`) |
 | Calendar words | `Holiday`, `Office`, otherwise weekend or home day | Day Type sensors |
 | Daytime use by day type | offsets 0.86 to 1.8 kWh, drain 0.63 to 1.04 kWh | Expected Battery Gain and Overnight Target SoC |

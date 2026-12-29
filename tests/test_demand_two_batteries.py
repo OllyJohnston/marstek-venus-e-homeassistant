@@ -24,6 +24,8 @@ LATCH = "input_text.marstek_failover_latch"
 PACKAGE = yaml.safe_load((ROOT / "packages" / "marstek_control.yaml").read_text(encoding="utf-8"))
 SERVING = next(e["state"] for block in PACKAGE["template"] for e in block.get("sensor", [])
                if e["name"] == "Marstek Serving")
+FULL = {e["default_entity_id"]: e["state"] for block in PACKAGE["template"]
+        for e in block.get("binary_sensor", []) if e["name"].endswith(" Full")}
 
 
 def latched(unit, day=NOON):
@@ -80,6 +82,10 @@ class World:
         for unit in (A, B):
             state = {1: "Charge", -1: "Discharge", 0: "Standby"}[(self.power(unit) > 0) - (self.power(unit) < 0)]
             self.put(f"sensor.{unit}_inverter_state", state)
+        for entity, template in FULL.items():
+            ctx = ha.make_ctx(ha.build_state(self.values), self.now)
+            ctx["this"] = ha.St(self.values.get(entity, "off"))
+            self.put(entity, "on" if str(render(template, ctx)).strip().lower() == "true" else "off")
         ages = {k: (self.now - at).total_seconds() for k, at in self.changed.items()}
         return dict(self.values), ages
 
@@ -143,10 +149,81 @@ w.load, w.solar = 100, 700
 expect(w.settle("B primary surplus"), "with B primary surplus charges A", 600, 0)
 
 # Limits belong to the battery doing the job.
+# Solar overflow: a full secondary hands the surplus to the primary.
+for primary, secondary in ((A, B), (B, A)):
+    name = f"{NAMES[secondary]} full"
+    into_primary = (500, 0) if primary == A else (0, 500)
+    into_secondary = (0, 500) if primary == A else (500, 0)
+    w = World(primary, secondary)
+    w.solar = 500
+    expect(w.settle(name), f"{name}: the secondary charges first", *into_secondary)
+    w.put(f"sensor.{secondary}_battery_soc", "100")
+    expect(w.settle(name), f"{name}: the surplus moves to {NAMES[primary]}", *into_primary)
+    for soc in ("99", "98"):
+        w.put(f"sensor.{secondary}_battery_soc", soc)
+        expect(w.settle(name), f"{name}: at {soc} % overflow carries on", *into_primary)
+    w.put(f"sensor.{secondary}_battery_soc", "99")
+    w.solar = 0
+    expect(w.settle(name), f"{name}: no surplus, both stand by", 0, 0)
+    w.solar = 500
+    expect(w.settle(name), f"{name}: a cloud passing does not end the overflow", *into_primary)
+    w.put(f"sensor.{secondary}_battery_soc", "97.9")
+    expect(w.settle(name), f"{name}: below 98 % solar goes back", *into_secondary)
+    w.put(f"sensor.{secondary}_battery_soc", "99")
+    expect(w.settle(name), f"{name}: and stays there until it is full again", *into_secondary)
+
+    w.put(f"sensor.{secondary}_battery_soc", "100")
+    w.put(f"sensor.{primary}_battery_soc", "100")
+    expect(w.settle(name), f"{name}, both full: both stand by", 0, 0)
+
+    w.put(f"sensor.{primary}_battery_soc", "50")
+    w.settle(name)
+    w.load, w.solar = 400, 0
+    expect(w.settle(name), f"{name}: a deficit ends the charge and the primary covers it",
+           *((-400, 0) if primary == A else (0, -400)))
+
 w = World()
 w.put(f"sensor.{B}_battery_soc", "100")
+w.put(LIMIT[A], "400")
+w.solar = 900
+expect(w.settle("cold primary"), "overflow keeps to the primary's own charge limit", 400, 0)
+
+# Overflow after a failover.
+w = World()
+w.put(f"sensor.{A}_battery_soc", "12.4")
+w.put(f"sensor.{B}_battery_soc", "100")
+w.put(LATCH, latched(A))
 w.solar = 500
-expect(w.settle("secondary full"), "a full secondary leaves the surplus to export", 0, 0)
+expect(w.settle("refill"), "an empty primary is refilled by the overflow", 500, 0)
+w.load, w.solar = 300, 0
+expect(w.settle("refill deficit"), "and the secondary still covers the house", 0, -300)
+
+w = World()
+w.put(f"sensor.{B}_battery_soc", "100")
+w.put(f"select.{A}_force_mode", "unavailable")
+w.put(LATCH, latched(A))
+w.solar = 500
+w.settle("primary away, secondary full")
+check("an unreachable primary takes no overflow", w.power(A) == 0 == w.power(B) and not w.writes_to(A), w.writes_to(A))
+w.load, w.solar = 300, 0
+w.settle("primary away deficit")
+check("and the secondary still covers the house", w.power(B) == -300, w.power(B))
+
+# The primary takes the house back once the secondary has run dry too.
+w = World()
+w.load = 90
+w.put(f"sensor.{B}_battery_soc", "12.4")
+w.put(f"select.{B}_force_mode", "discharge")
+w.put(f"number.{B}_set_discharge_power", "90")
+w.put(LATCH, latched(B))
+w.tick("take-back")
+expect(w, "a small load is not dropped when the primary takes back", -90, 0)
+
+w = World(primary=A, secondary=A)
+w.put(f"sensor.{A}_battery_soc", "100")
+w.solar = 500
+expect(w.settle("A only full"), "A only: a full battery leaves the surplus to export", 0, 0)
+check("A only: B is not written to by overflow", not w.writes_to(B), w.writes_to(B))
 
 w = World()
 w.put(f"sensor.{A}_battery_soc", "12.0")
@@ -273,6 +350,63 @@ w.put(f"select.{A}_force_mode", "unavailable")
 w.settle("primary away")
 check("after the switch an unreachable primary does not park the loop", w.power(B) == -400, w.power(B))
 check("and it is not written to", not w.writes_to(A), w.writes_to(A))
+
+# Below 40 W of surplus a charge costs more than it stores: start at 40 W, stop under 30 W.
+def surplus(world, watts):
+    world.load, world.solar = 100, 100 + watts
+    return world.settle(f"surplus {watts} W").power(A)
+
+
+w = World(primary=A, secondary=A)
+for watts, charging in ((35, False), (39, False), (40, True), (35, True), (31, True),
+                        (28, False), (35, False), (45, True), (30, True), (22, False)):
+    got = surplus(w, watts)
+    check(f"surplus {watts} W: {'charges' if charging else 'stands by'}",
+          (got >= 30) if charging else (got == 0 and not w.active()), f"charge {got} W, holding {w.active()}")
+
+w = World(primary=A, secondary=A)
+surplus(w, 50)
+w.writes.clear()
+for watts in (44, 33, 41, 31, 45, 36):
+    surplus(w, watts)
+check("a surplus wandering above 30 W does not click the mode",
+      not [t for t in w.writes if t.startswith("select.")], w.writes)
+
+# "Full" outlasts a restart or a Modbus dropout.
+for entity, template in FULL.items():
+    unit = A if "_a_" in entity else B
+    def flag(soc, before):
+        ctx = ha.make_ctx(ha.build_state({f"sensor.{unit}_battery_soc": soc, f"number.{unit}_charge_to_soc": "100"}), NOON)
+        ctx["this"] = None if before is None else ha.St(before)
+        return str(render(template, ctx)).strip().lower() == "true"
+    for soc, before, want in (("unavailable", "on", True), ("unknown", "off", False), ("99", "on", True),
+                              ("97.9", "on", False), ("99", None, False), ("unavailable", None, False)):
+        check(f"{entity}: {soc} after {before} is {'full' if want else 'not full'}", flag(soc, before) is want)
+
+# Both full stays both full while they drift, so they do not take turns topping up.
+for primary, secondary in ((A, B), (B, A)):
+    name = f"{NAMES[primary]} primary, both full"
+    w = World(primary, secondary)
+    w.solar = 500
+    for unit in (A, B):
+        w.put(f"sensor.{unit}_battery_soc", "100")
+    w.settle(name)
+    w.writes.clear()
+    for first, second in (("99.9", "99"), ("100", "99"), ("99", "98"), ("98", "100")):
+        w.put(f"sensor.{primary}_battery_soc", first)
+        w.put(f"sensor.{secondary}_battery_soc", second)
+        w.settle(name)
+        check(f"{name}: at {first} and {second} % neither charges",
+              w.writes_to(A) == [] == w.writes_to(B), w.writes[:4])
+    for low in (primary, secondary):
+        w.put(f"sensor.{primary}_battery_soc", "99")
+        w.put(f"sensor.{secondary}_battery_soc", "99")
+        w.put(f"sensor.{low}_battery_soc", "97.9")
+        w.settle(name)
+        check(f"{name}: {NAMES[low]} under 98 % is the one that charges",
+              (w.power(A), w.power(B)) == ((500, 0) if low == A else (0, 500)), (w.power(A), w.power(B)))
+        w.put(f"sensor.{low}_battery_soc", "100")
+        w.settle(name)
 
 print("\n".join(failures) or "ALL PASSED")
 sys.exit(1 if failures else 0)

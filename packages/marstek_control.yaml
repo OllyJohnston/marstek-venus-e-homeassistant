@@ -100,6 +100,52 @@ template:
       {% else %}
         {{ 1100 if this is defined and this and this.state | float(0) > 0 else 0 }}
       {% endif %}
+# Battery A is full from reaching its Charge to SoC until it reads 2 % under it. Trigger-based, so
+# that is still known after a restart.
+- triggers:
+  - trigger: state
+    entity_id:
+    - sensor.marstek_venus_modbus_battery_soc
+    - number.marstek_venus_modbus_charge_to_soc
+  binary_sensor:
+  - name: Marstek Battery A Full
+    default_entity_id: binary_sensor.marstek_battery_a_full
+    unique_id: marstek_battery_a_full
+    state: |-
+      {% set soc = states('sensor.marstek_venus_modbus_battery_soc') %}
+      {% set raw = states('number.marstek_venus_modbus_charge_to_soc') | float(100) %}
+      {% set top = 100 if raw <= 10 else raw %}
+      {# Unreadable, as after a restart or a dropout, is not a reason to forget. #}
+      {% if not is_number(soc) %}
+        {{ this is defined and this and this.state == 'on' }}
+      {% elif soc | float >= top or soc | float < top - 2 %}
+        {{ soc | float >= top }}
+      {% else %}
+        {{ this is defined and this and this.state == 'on' }}
+      {% endif %}
+# Battery B is full from reaching its Charge to SoC until it reads 2 % under it. Trigger-based, so
+# that is still known after a restart.
+- triggers:
+  - trigger: state
+    entity_id:
+    - sensor.garage_marstek_battery_b_battery_soc
+    - number.garage_marstek_battery_b_charge_to_soc
+  binary_sensor:
+  - name: Marstek Battery B Full
+    default_entity_id: binary_sensor.marstek_battery_b_full
+    unique_id: marstek_battery_b_full
+    state: |-
+      {% set soc = states('sensor.garage_marstek_battery_b_battery_soc') %}
+      {% set raw = states('number.garage_marstek_battery_b_charge_to_soc') | float(100) %}
+      {% set top = 100 if raw <= 10 else raw %}
+      {# Unreadable, as after a restart or a dropout, is not a reason to forget. #}
+      {% if not is_number(soc) %}
+        {{ this is defined and this and this.state == 'on' }}
+      {% elif soc | float >= top or soc | float < top - 2 %}
+        {{ soc | float >= top }}
+      {% else %}
+        {{ this is defined and this and this.state == 'on' }}
+      {% endif %}
 - sensor:
   - name: Marstek Primary
     default_entity_id: sensor.marstek_primary
@@ -115,7 +161,8 @@ template:
       {% set a_first = states('sensor.marstek_primary') == 'marstek_venus_modbus' %}
       {% set paired = states('input_select.marstek_primary_override') in ['A', 'Auto'] %}
       {{ 'garage_marstek_battery_b' if a_first and paired else 'marstek_venus_modbus' }}
-  # The battery that covers the house: the secondary once today's primary has been latched as empty.
+  # The battery that covers the house: the primary, or the secondary while the latch says today's
+  # primary ran down.
   - name: Marstek Serving
     default_entity_id: sensor.marstek_serving
     unique_id: marstek_serving
