@@ -38,8 +38,12 @@ def key(day, unit):
     return f"{dt.date(2026, 11, day).toordinal()}:{unit}"
 
 
-def serving(now=at(7), primary=A, secondary=B, latch="unknown"):
+USABLE = {A: "binary_sensor.marstek_battery_a_usable", B: "binary_sensor.marstek_battery_b_usable"}
+
+
+def serving(now=at(7), primary=A, secondary=B, latch="unknown", usable=()):
     states = {"sensor.marstek_primary": primary, "sensor.marstek_secondary": secondary, LATCH: latch}
+    states.update({USABLE[u]: v for u, v in usable})
     return render(sensors["Marstek Serving"]["state"], ha.make_ctx(ha.build_state(states), now))
 
 
@@ -109,6 +113,71 @@ check(fire(secondary=A)[0] == [], "A only: nothing to switch to")
 check(fire(then={f"sensor.{A}_battery_soc": "13.0"})[0] == [], "recovered within the 60 s: not latched")
 check(fire(latch=key(7, A), soc="60", other="12.4")[0] == [], "switched and well charged: nothing written")
 check(fire(latch=key(6, A))[0] == latches(), "yesterday's latch does not count")
+
+print("\na battery that cannot be used:")
+for unit, other in ((A, B), (B, A)):
+    n = NAMES[unit]
+    check(serving(primary=unit, secondary=other, usable=[(unit, "off")]) == other, f"{n} primary out: the other covers")
+    check(serving(primary=unit, secondary=other, usable=[(unit, "unknown")]) == unit, f"{n} primary unknown: no switch")
+    check(serving(primary=unit, secondary=other, usable=[(unit, "off"), (other, "off")]) == unit, f"{n}: both out, no switch")
+    check(serving(primary=unit, secondary=other, latch=key(7, unit), usable=[(other, "off")]) == unit,
+          f"{n} latched empty and the other out: {n}")
+check(serving(secondary=A, usable=[(A, "off")]) == A, "A only: nothing to switch to")
+values = {"sensor.marstek_primary": A, "sensor.marstek_secondary": B, "sensor.marstek_serving": A, LATCH: "unknown",
+          f"sensor.{A}_battery_soc": "12.4", f"sensor.{B}_battery_soc": "60", USABLE[B]: "off"}
+check(not allowed(failover, values, now=at(7)), "an empty primary is not switched to a battery that cannot be used")
+
+usable = {e["default_entity_id"]: e for block in package["template"]
+          for e in block.get("binary_sensor", []) if e["name"].endswith(" Usable")}
+for unit, entity in USABLE.items():
+    spec = usable.get(entity, {})
+    check(spec.get("delay_off") == {"minutes": 3} and spec.get("delay_on") == {"minutes": 5},
+          f"{NAMES[unit]} usable: out after 3 minutes, back after 5", str(spec.get("delay_off")))
+
+    def raw(before, rs485="on", soc="50", mode="standby", ac="0"):
+        ctx = ha.make_ctx(ha.build_state({
+            f"switch.{unit}_rs485_control_mode": rs485, f"sensor.{unit}_battery_soc": soc,
+            f"select.{unit}_force_mode": mode, f"sensor.{unit}_ac_power": ac}), at(7))
+        ctx["this"] = None if before is None else ha.St(before)
+        return str(render(spec["state"], ctx)).strip().lower() == "true"
+
+    for label, got, want in (
+        ("working while usable", raw("on", mode="discharge", ac="300"), True),
+        ("working just after a restart", raw(None, mode="discharge", ac="300"), True),
+        ("RS485 off", raw("on", rs485="off"), False),
+        ("charge level unreadable", raw("on", soc="unavailable"), False),
+        ("mode unreadable", raw("on", mode="unavailable"), False),
+        ("back and already working", raw("off", mode="discharge", ac="300"), True),
+        ("back, standby but drawing", raw("off", ac="-200"), False),
+        ("back, standby and idle", raw("off", ac="0"), True),
+    ):
+        check(got is want, f"{NAMES[unit]} {label}: {'usable' if want else 'not usable'}")
+
+warn = yaml.safe_load((ROOT / "automations/battery_unavailable.yaml").read_text(encoding="utf-8"))
+
+
+def told(a="on", b="on", rs485="on", secondary=B, readable=False):
+    values = {"sensor.marstek_primary": A, "sensor.marstek_secondary": secondary, "sensor.marstek_serving": B,
+              USABLE[A]: a, USABLE[B]: b, f"switch.{A}_rs485_control_mode": rs485,
+              f"switch.{B}_rs485_control_mode": "on"}
+    if readable:
+        values.update({f"sensor.{A}_battery_soc": "50", f"select.{A}_force_mode": "standby"})
+    return [(c[0], c[2]) for c in run(warn, values, now=at(7))] if allowed(warn, values, now=at(7)) else []
+
+
+out = told(a="off", rs485="unavailable")
+check(len(out) == 1 and out[0][0] == "persistent_notification.create" and "Battery A" in out[0][1]["message"]
+      and "not answering" in out[0][1]["message"] and "Battery B is covering" in out[0][1]["message"],
+      "notification names the battery, the reason and what covers the house", str(out))
+check(out[0][1]["message"] == "Battery A is not answering. Battery B is covering the house.",
+      "as one line", repr(out[0][1]["message"]))
+check("RS485" in told(a="off", rs485="off")[0][1]["message"], "and says when RS485 is off")
+checking = told(a="off", readable=True)[0][1]["message"]
+check("being checked" in checking and "not answering" not in checking, "and when it is back but not yet trusted", checking)
+check("sensor.marstek_serving" in str(warn["triggers"]), "the message is rewritten when the covering battery changes")
+back = told()
+check([c[0] for c in back] == ["persistent_notification.dismiss"], "it is cleared on return", str(back))
+check(told(a="off", secondary=A) == [], "A only: no failover notification")
 
 print("\nthe primary taking the house back:")
 for unit, spare in ((A, B), (B, A)):

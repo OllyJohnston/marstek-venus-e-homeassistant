@@ -23,6 +23,9 @@ triggers:
     {{ (now() >= today_at('05:30') or now() < today_at('00:30'))
        and p != s and s in ['marstek_venus_modbus', 'garage_marstek_battery_b']
        and covering in [p, s]
+       and not is_state({'marstek_venus_modbus': 'binary_sensor.marstek_battery_a_usable',
+                         'garage_marstek_battery_b': 'binary_sensor.marstek_battery_b_usable'}
+                        .get(spare, ''), 'off')
        and is_number(soc) and soc | float <= 12.5
        and is_number(other) and (other | float >= 15 if ran_down else other | float > 12.5) }}
 # A restart, or the roles swapping onto an empty battery, raises no new edge.

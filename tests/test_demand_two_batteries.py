@@ -4,6 +4,7 @@ Each tick runs the loop once and applies its writes one at a time, so the model 
 that the two batteries never oppose each other, even part way through a run.
 """
 import datetime as dt
+import functools
 import pathlib
 import sys
 
@@ -12,6 +13,9 @@ import yaml
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ha_stub as ha
 from ha_run import allowed, render, run
+
+# The model renders the same templates thousands of times.
+ha.ENV.from_string = functools.lru_cache(maxsize=None)(ha.ENV.from_string)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOOP = yaml.safe_load((ROOT / "automations" / "demand_following.yaml").read_text(encoding="utf-8"))
@@ -26,6 +30,14 @@ SERVING = next(e["state"] for block in PACKAGE["template"] for e in block.get("s
                if e["name"] == "Marstek Serving")
 FULL = {e["default_entity_id"]: e["state"] for block in PACKAGE["template"]
         for e in block.get("binary_sensor", []) if e["name"].endswith(" Full")}
+USABLE = {e["default_entity_id"]: e for block in PACKAGE["template"]
+          for e in block.get("binary_sensor", []) if e["name"].endswith(" Usable")}
+CLAIMS = {e["default_entity_id"]: e["state"] for block in PACKAGE["template"]
+          for e in block.get("sensor", []) if e["name"].endswith(" claim")}
+
+
+def seconds(delay):
+    return dt.timedelta(**delay).total_seconds()
 
 
 def latched(unit, day=NOON):
@@ -37,6 +49,8 @@ class World:
         self.load = self.solar = 0
         self.now = NOON
         self.values, self.changed = {}, {}
+        # A unit HA cannot reach carries on with its last command, whatever HA can read.
+        self.lost, self.held, self.pending = {}, {}, {}
         self.roles(primary, secondary)
         for unit in (A, B):
             self.put(f"switch.{unit}_rs485_control_mode", "on")
@@ -63,6 +77,8 @@ class World:
 
     def power(self, unit):
         """What the unit is doing: positive charging, negative discharging."""
+        if unit in self.lost:
+            return self.lost[unit]
         if self.values[f"switch.{unit}_rs485_control_mode"] != "on":
             return 0
         mode = self.values[f"select.{unit}_force_mode"]
@@ -72,20 +88,62 @@ class World:
             return -int(self.values[f"number.{unit}_set_discharge_power"])
         return 0
 
+    ENTITIES = ("switch.{}_rs485_control_mode", "sensor.{}_battery_soc", "select.{}_force_mode",
+                "number.{}_set_charge_power", "number.{}_set_discharge_power", "sensor.{}_ac_power",
+                "number.{}_charge_to_soc")
+
+    def offline(self, unit):
+        self.states()
+        self.lost[unit] = self.power(unit)
+        names = [e.format(unit) for e in self.ENTITIES]
+        self.held[unit] = {n: self.values[n] for n in names}
+        for n in names:
+            self.put(n, "unavailable")
+            self.states()
+
+    def online(self, unit):
+        for n, v in self.held.pop(unit).items():
+            self.put(n, v)
+        del self.lost[unit]
+
+    def render(self, template, entity, previous):
+        ctx = ha.make_ctx(ha.build_state(self.values), self.now)
+        ctx["this"] = None if previous is None else ha.St(previous)
+        return str(render(template, ctx)).strip()
+
+    def sensors(self):
+        """The package's template sensors, with the delays Home Assistant would apply."""
+        for unit in (A, B):
+            if unit not in self.lost:
+                self.put(f"sensor.{unit}_ac_power", -self.power(unit))
+        for entity, template in CLAIMS.items():
+            self.put(entity, self.render(template, entity, self.values.get(entity)))
+        for entity, template in FULL.items():
+            on = self.render(template, entity, self.values.get(entity, "off")).lower() == "true"
+            self.put(entity, "on" if on else "off")
+        for entity, spec in USABLE.items():
+            now_on = self.values.get(entity)
+            want = "on" if self.render(spec["state"], entity, now_on).lower() == "true" else "off"
+            if now_on is None:
+                self.put(entity, want)
+            if want == self.values[entity]:
+                self.pending.pop(entity, None)
+                continue
+            since = self.pending.setdefault(entity, self.now)
+            if (self.now - since).total_seconds() >= seconds(spec["delay_on" if want == "on" else "delay_off"]):
+                self.put(entity, want)
+
     def grid(self):
         return self.load - self.solar + self.power(A) + self.power(B)
 
     def states(self):
         self.put("sensor.marstek_grid_w", self.grid())
+        self.sensors()
         self.put("sensor.marstek_serving",
                  render(SERVING, ha.make_ctx(ha.build_state(self.values), self.now)))
         for unit in (A, B):
             state = {1: "Charge", -1: "Discharge", 0: "Standby"}[(self.power(unit) > 0) - (self.power(unit) < 0)]
             self.put(f"sensor.{unit}_inverter_state", state)
-        for entity, template in FULL.items():
-            ctx = ha.make_ctx(ha.build_state(self.values), self.now)
-            ctx["this"] = ha.St(self.values.get(entity, "off"))
-            self.put(entity, "on" if str(render(template, ctx)).strip().lower() == "true" else "off")
         ages = {k: (self.now - at).total_seconds() for k, at in self.changed.items()}
         return dict(self.values), ages
 
@@ -100,6 +158,7 @@ class World:
                     self.put(target, data["option"])
                 if target and not target.startswith("input_number."):
                     self.writes.append(target)
+                # A unit HA cannot reach cannot be stopped: the other must not work against it.
                 if self.power(A) * self.power(B) < 0:
                     failures.append(f"{label}: batteries opposing each other after {action} {target}")
         self.now += dt.timedelta(seconds=5)
@@ -289,8 +348,6 @@ for label, primary, secondary, entity, value in (
     ("both roles reading B (mid-swap)", B, B, None, None),
     ("primary unknown", "unknown", A, None, None),
     ("secondary unavailable", A, "unavailable", None, None),
-    ("secondary's RS485 off", A, B, f"switch.{B}_rs485_control_mode", "off"),
-    ("primary's charge level missing", B, A, f"sensor.{B}_battery_soc", "unavailable"),
 ):
     w = World(primary=primary, secondary=secondary)
     if entity:
@@ -407,6 +464,145 @@ for primary, secondary in ((A, B), (B, A)):
               (w.power(A), w.power(B)) == ((500, 0) if low == A else (0, 500)), (w.power(A), w.power(B)))
         w.put(f"sensor.{low}_battery_soc", "100")
         w.settle(name)
+
+# A battery that drops out or cannot be used: the other takes over after 3 minutes.
+def mins(world, label, minutes):
+    return world.settle(label, ticks=int(minutes * 12))
+
+
+def lone(world, unit):
+    return world.power(B if unit == A else A)
+
+
+for primary, secondary in ((A, B), (B, A)):
+    p, s = NAMES[primary], NAMES[secondary]
+
+    # Lost while discharging: it carries on by itself, the other does not charge or double up.
+    w = World(primary, secondary)
+    w.load = 300
+    mins(w, f"{p} lost", 1)
+    w.offline(primary)
+    w.load = 700
+    w.writes.clear()
+    mins(w, f"{p} lost", 2.9)
+    check(f"{p} lost discharging: no switch before 3 minutes", lone(w, primary) == 0, lone(w, primary))
+    mins(w, f"{p} lost", 0.5)
+    check(f"{p} lost discharging: {s} covers the rest after 3 minutes", lone(w, primary) == -400, lone(w, primary))
+    w.load, w.solar = 100, 900
+    mins(w, f"{p} lost", 1)
+    check(f"{p} lost discharging: {s} does not charge from it", lone(w, primary) == 0, lone(w, primary))
+    check(f"{p} lost discharging: it is not written to", not w.writes_to(primary), w.writes_to(primary))
+    # Back, still discharging: stood down first, and serves again after 5 good minutes.
+    w.load, w.solar = 500, 0
+    w.online(primary)
+    mins(w, f"{p} back", 1)
+    check(f"{p} back: stood down while {s} still covers",
+          w.power(primary) == 0 and lone(w, primary) == -500, (w.power(A), w.power(B)))
+    mins(w, f"{p} back", 4.5)
+    check(f"{p} back: serves again after 5 minutes",
+          w.power(primary) == -500 and lone(w, primary) == 0, (w.power(A), w.power(B)))
+
+    # Lost while taking overflow: the other must not discharge into it.
+    w = World(primary, secondary)
+    w.put(f"sensor.{secondary}_battery_soc", "100")
+    w.solar = 600
+    mins(w, f"{p} lost charging", 1)
+    w.offline(primary)
+    w.load, w.solar = 400, 0
+    mins(w, f"{p} lost charging", 5)
+    check(f"{p} lost while charging: {s} does not discharge into it", lone(w, primary) == 0, lone(w, primary))
+
+    # Lost while idle: the secondary's solar charge is not interrupted.
+    w = World(primary, secondary)
+    w.solar = 600
+    mins(w, f"{p} lost idle", 1)
+    w.writes.clear()
+    w.offline(primary)
+    mins(w, f"{p} lost idle", 0.2)
+    w.online(primary)
+    mins(w, f"{p} blip", 6)
+    check(f"{p} 10 s blip: no mode change on {s}", not [t for t in w.writes if t.startswith("select.")], w.writes[:4])
+    w.offline(primary)
+    mins(w, f"{p} lost idle", 4)
+    check(f"{p} lost idle: {s} keeps taking the solar", lone(w, primary) == 600, lone(w, primary))
+    w.load, w.solar = 400, 0
+    mins(w, f"{p} lost idle", 1)
+    check(f"{p} lost idle: and covers the house", lone(w, primary) == -400, lone(w, primary))
+
+    # RS485 off: readable, but not ours to drive.
+    w = World(primary, secondary)
+    mins(w, f"{p} RS485", 1)
+    w.put(f"switch.{primary}_rs485_control_mode", "off")
+    w.load = 400
+    mins(w, f"{p} RS485 off", 2.5)
+    check(f"{p} RS485 off: no switch before 3 minutes", lone(w, primary) == 0, lone(w, primary))
+    mins(w, f"{p} RS485 off", 1)
+    check(f"{p} RS485 off: {s} covers the house", lone(w, primary) == -400, lone(w, primary))
+    check(f"{p} RS485 off: it is not written to", not w.writes_to(primary), w.writes_to(primary))
+
+    # The secondary lost: the primary keeps following the load throughout.
+    w = World(primary, secondary)
+    w.load = 300
+    mins(w, f"{s} lost", 1)
+    w.offline(secondary)
+    w.load = 500
+    mins(w, f"{s} lost", 1)
+    check(f"{s} lost: {p} keeps following the load", w.power(primary) == -500, w.power(primary))
+    w.load, w.solar = 100, 700
+    mins(w, f"{s} lost", 4)
+    check(f"{s} lost idle: {p} takes the solar", w.power(primary) == 600, w.power(primary))
+
+    # Both lost: nothing is written.
+    w = World(primary, secondary)
+    w.load = 300
+    mins(w, "both", 1)
+    w.offline(primary)
+    w.offline(secondary)
+    w.writes.clear()
+    w.values["binary_sensor.marstek_meter_healthy"] = "on"
+    mins(w, "both lost", 5)
+    check(f"{p} primary, both lost: no writes", not [t for t in w.writes if ".marstek_venus" in t or ".garage" in t], w.writes[:4])
+
+# Both drop out together, as when the network does: the primary carries on where it was.
+def watch(world, label, minutes, idle):
+    """Run on, returning True if the named unit ever moved power."""
+    moved = False
+    for _ in range(int(minutes * 12)):
+        world.tick(label)
+        moved = moved or world.power(idle) != 0
+    return moved
+
+
+for primary, secondary in ((A, B), (B, A)):
+    p, s = NAMES[primary], NAMES[secondary]
+    for label, load, solar, idle, busy, want in (
+            ("under load", 400, 0, secondary, primary, -400),
+            ("with solar", 100, 700, primary, secondary, 600)):
+        name = f"{p} primary, both lost {label}"
+        w = World(primary, secondary)
+        w.load, w.solar = load, solar
+        mins(w, name, 1)
+        w.offline(primary)
+        w.offline(secondary)
+        mins(w, name, 4)
+        w.online(primary)
+        w.online(secondary)
+        check(f"{name}: {NAMES[idle]} never joins in", not watch(w, name, 12, idle))
+        check(f"{name}: {NAMES[busy]} carries on", w.power(busy) == want, w.power(busy))
+
+    name = f"{s} out for good, {p} drops and returns"
+    w = World(primary, secondary)
+    w.load = 400
+    mins(w, name, 1)
+    w.offline(secondary)
+    mins(w, name, 4)
+    w.offline(primary)
+    mins(w, name, 4)
+    w.online(primary)
+    mins(w, name, 6)
+    usable = w.values[f"binary_sensor.marstek_battery_{p.lower()}_usable"]
+    check(f"{name}: {p} is usable again after 5 minutes", usable == "on" and w.power(primary) == -400,
+          f"{usable} {w.power(primary)}")
 
 print("\n".join(failures) or "ALL PASSED")
 sys.exit(1 if failures else 0)

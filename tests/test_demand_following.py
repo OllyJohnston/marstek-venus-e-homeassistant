@@ -73,7 +73,8 @@ check('variables render with no errors', not errors, str(errors))
 trig = doc.get('triggers') or doc.get('trigger') or []
 check('trigger is time_pattern seconds:/5', any((str(t.get('trigger')) == 'time_pattern' and str(t.get('seconds')) == '/5' for t in trig)), str(trig))
 conds = doc.get('conditions') or doc.get('condition') or []
-cblob = str(conds)
+# Per-battery readiness is worked out in the variables the guard reads.
+cblob = str(conds) + doc['variables']['dis_ok'] + doc['variables']['chg_ok']
 check('guard: RS485 control mode switch', '_rs485_control_mode' in cblob)
 check('guard: meter health sensor', 'binary_sensor.marstek_meter_healthy' in cblob)
 check('guard: availability of grid_w / soc / force_mode', all((s in cblob for s in ('sensor.marstek_grid_w', '_battery_soc', '_force_mode'))))

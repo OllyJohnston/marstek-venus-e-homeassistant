@@ -63,7 +63,7 @@ template:
     device_class: power
     state: |-
       {% if has_value('select.marstek_venus_modbus_force_mode') and has_value('number.marstek_venus_modbus_set_charge_power')
-            and has_value('sensor.marstek_venus_modbus_ac_power') %}
+            and has_value('switch.marstek_venus_modbus_rs485_control_mode') and has_value('sensor.marstek_venus_modbus_ac_power') %}
         {% set set_w = states('number.marstek_venus_modbus_set_charge_power') | float(0)
              if is_state('switch.marstek_venus_modbus_rs485_control_mode', 'on')
                 and states('select.marstek_venus_modbus_force_mode') | lower == 'charge' else 0 %}
@@ -90,7 +90,7 @@ template:
     device_class: power
     state: |-
       {% if has_value('select.garage_marstek_battery_b_force_mode') and has_value('number.garage_marstek_battery_b_set_charge_power')
-            and has_value('sensor.garage_marstek_battery_b_ac_power') %}
+            and has_value('switch.garage_marstek_battery_b_rs485_control_mode') and has_value('sensor.garage_marstek_battery_b_ac_power') %}
         {% set set_w = states('number.garage_marstek_battery_b_set_charge_power') | float(0)
              if is_state('switch.garage_marstek_battery_b_rs485_control_mode', 'on')
                 and states('select.garage_marstek_battery_b_force_mode') | lower == 'charge' else 0 %}
@@ -146,6 +146,56 @@ template:
       {% else %}
         {{ this is defined and this and this.state == 'on' }}
       {% endif %}
+# What Battery A is feeding out, or was when last heard from, so the other is never charged from it.
+- triggers:
+  - trigger: state
+    entity_id:
+    - select.marstek_venus_modbus_force_mode
+    - number.marstek_venus_modbus_set_discharge_power
+    - switch.marstek_venus_modbus_rs485_control_mode
+    - sensor.marstek_venus_modbus_ac_power
+  sensor:
+  - name: Marstek Battery A discharge claim
+    default_entity_id: sensor.marstek_battery_a_discharge_claim
+    unique_id: marstek_battery_a_discharge_claim
+    unit_of_measurement: W
+    device_class: power
+    state: |-
+      {% if has_value('select.marstek_venus_modbus_force_mode') and has_value('number.marstek_venus_modbus_set_discharge_power')
+            and has_value('switch.marstek_venus_modbus_rs485_control_mode') and has_value('sensor.marstek_venus_modbus_ac_power') %}
+        {% set set_w = states('number.marstek_venus_modbus_set_discharge_power') | float(0)
+             if is_state('switch.marstek_venus_modbus_rs485_control_mode', 'on')
+                and states('select.marstek_venus_modbus_force_mode') | lower == 'discharge' else 0 %}
+        {% set out = states('sensor.marstek_venus_modbus_ac_power') | float(0) %}
+        {{ (out if out > set_w + 50 else set_w) | round(0) }}
+      {% else %}
+        {{ this.state | float(0) if this is defined and this else 0 }}
+      {% endif %}
+# What Battery B is feeding out, or was when last heard from, so the other is never charged from it.
+- triggers:
+  - trigger: state
+    entity_id:
+    - select.garage_marstek_battery_b_force_mode
+    - number.garage_marstek_battery_b_set_discharge_power
+    - switch.garage_marstek_battery_b_rs485_control_mode
+    - sensor.garage_marstek_battery_b_ac_power
+  sensor:
+  - name: Marstek Battery B discharge claim
+    default_entity_id: sensor.marstek_battery_b_discharge_claim
+    unique_id: marstek_battery_b_discharge_claim
+    unit_of_measurement: W
+    device_class: power
+    state: |-
+      {% if has_value('select.garage_marstek_battery_b_force_mode') and has_value('number.garage_marstek_battery_b_set_discharge_power')
+            and has_value('switch.garage_marstek_battery_b_rs485_control_mode') and has_value('sensor.garage_marstek_battery_b_ac_power') %}
+        {% set set_w = states('number.garage_marstek_battery_b_set_discharge_power') | float(0)
+             if is_state('switch.garage_marstek_battery_b_rs485_control_mode', 'on')
+                and states('select.garage_marstek_battery_b_force_mode') | lower == 'discharge' else 0 %}
+        {% set out = states('sensor.garage_marstek_battery_b_ac_power') | float(0) %}
+        {{ (out if out > set_w + 50 else set_w) | round(0) }}
+      {% else %}
+        {{ this.state | float(0) if this is defined and this else 0 }}
+      {% endif %}
 - sensor:
   - name: Marstek Primary
     default_entity_id: sensor.marstek_primary
@@ -162,7 +212,7 @@ template:
       {% set paired = states('input_select.marstek_primary_override') in ['A', 'Auto'] %}
       {{ 'garage_marstek_battery_b' if a_first and paired else 'marstek_venus_modbus' }}
   # The battery that covers the house: the primary, or the secondary while the latch says today's
-  # primary ran down.
+  # primary ran down. Whichever that is, the other stands in while it cannot be used.
   - name: Marstek Serving
     default_entity_id: sensor.marstek_serving
     unique_id: marstek_serving
@@ -170,8 +220,13 @@ template:
       {% set p = states('sensor.marstek_primary') %}
       {% set s = states('sensor.marstek_secondary') %}
       {% set day = (now() - timedelta(minutes=31)).toordinal() %}
-      {{ s if p != s and s in ['marstek_venus_modbus', 'garage_marstek_battery_b']
-              and states('input_text.marstek_failover_latch') == day ~ ':' ~ p else p }}
+      {% set units = ['marstek_venus_modbus', 'garage_marstek_battery_b'] %}
+      {% set paired = p != s and p in units and s in units %}
+      {% set pick = s if paired and states('input_text.marstek_failover_latch') == day ~ ':' ~ p else p %}
+      {% set other = s if pick == p else p %}
+      {% set usable = {'marstek_venus_modbus': 'binary_sensor.marstek_battery_a_usable',
+                      'garage_marstek_battery_b': 'binary_sensor.marstek_battery_b_usable'} %}
+      {{ other if paired and is_state(usable[pick], 'off') and not is_state(usable[other], 'off') else pick }}
   - name: Marstek Grid Power (W)
     default_entity_id: sensor.marstek_grid_w
     unique_id: marstek_grid_w
@@ -201,6 +256,38 @@ template:
       and is_number(hi) and is_number(inv)) %}400{% elif lo|float < 0 or hi|float > 48 or inv|float >
       65 %}0{% elif lo|float < 5 %}400{% else %}1100{% endif %}'
 - binary_sensor:
+  # Whether Battery A can be driven. The delays ride out a dropout and test a return: out after
+  # 3 minutes, back after 5. One that returns reading standby must not be drawing or feeding power.
+  - name: Marstek Battery A Usable
+    default_entity_id: binary_sensor.marstek_battery_a_usable
+    unique_id: marstek_battery_a_usable
+    state: |-
+      {% set drivable = is_state('switch.marstek_venus_modbus_rs485_control_mode', 'on')
+           and is_number(states('sensor.marstek_venus_modbus_battery_soc')) and has_value('select.marstek_venus_modbus_force_mode') %}
+      {% set returning = this is defined and this and this.state == 'off' %}
+      {{ drivable and not (returning
+           and states('select.marstek_venus_modbus_force_mode') | lower == 'standby'
+           and states('sensor.marstek_venus_modbus_ac_power') | float(1000) | abs >= 30) }}
+    delay_off:
+      minutes: 3
+    delay_on:
+      minutes: 5
+  # Whether Battery B can be driven. The delays ride out a dropout and test a return: out after
+  # 3 minutes, back after 5. One that returns reading standby must not be drawing or feeding power.
+  - name: Marstek Battery B Usable
+    default_entity_id: binary_sensor.marstek_battery_b_usable
+    unique_id: marstek_battery_b_usable
+    state: |-
+      {% set drivable = is_state('switch.garage_marstek_battery_b_rs485_control_mode', 'on')
+           and is_number(states('sensor.garage_marstek_battery_b_battery_soc')) and has_value('select.garage_marstek_battery_b_force_mode') %}
+      {% set returning = this is defined and this and this.state == 'off' %}
+      {{ drivable and not (returning
+           and states('select.garage_marstek_battery_b_force_mode') | lower == 'standby'
+           and states('sensor.garage_marstek_battery_b_ac_power') | float(1000) | abs >= 30) }}
+    delay_off:
+      minutes: 3
+    delay_on:
+      minutes: 5
   - name: Marstek Meter Healthy
     unique_id: marstek_meter_healthy
     state: |-

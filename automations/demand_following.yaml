@@ -1,8 +1,8 @@
 # Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
 # With two batteries the secondary takes the solar, then the primary once the secondary is full. The
 # primary covers the load until it is nearly empty and the secondary takes over
-# (sensor.marstek_serving). The other is stood down before either is driven. With the picker on
-# A only, every role is Battery A.
+# (sensor.marstek_serving). Either takes both jobs while the other cannot be used. The other is
+# stood down before either is driven. With the picker on A only, every role is Battery A.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Demand-Following
 description: Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
@@ -18,8 +18,18 @@ variables:
     garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
   dis_unit: |-
     {{ states('sensor.marstek_serving') }}
+  claim_sensors:
+    marstek_venus_modbus:
+      charge: sensor.marstek_battery_a_charge_claim
+      discharge: sensor.marstek_battery_a_discharge_claim
+    garage_marstek_battery_b:
+      charge: sensor.marstek_battery_b_charge_claim
+      discharge: sensor.marstek_battery_b_discharge_claim
+  usable_sensors:
+    marstek_venus_modbus: binary_sensor.marstek_battery_a_usable
+    garage_marstek_battery_b: binary_sensor.marstek_battery_b_usable
   # The secondary takes the solar. Once it is full the surplus goes to the primary instead, if that
-  # can be driven and is not full itself.
+  # can be driven and is not full itself. Either one stands in while the other cannot be used.
   chg_unit: |-
     {% set p = states('sensor.marstek_primary') %}
     {% set s = states('sensor.marstek_secondary') %}
@@ -27,12 +37,23 @@ variables:
                    units[1]: 'binary_sensor.marstek_battery_b_full'} %}
     {% set soc = states('sensor.' ~ p ~ '_battery_soc') %}
     {% set raw = states('number.' ~ p ~ '_charge_to_soc') | float(100) %}
-    {{ p if p != s and p in units and s in units
-             and is_state(full[s], 'on') and not is_state(full[p], 'on')
-             and is_number(soc) and soc | float < (100 if raw <= 10 else raw)
-             and is_state('switch.' ~ p ~ '_rs485_control_mode', 'on')
-             and has_value('select.' ~ p ~ '_force_mode')
-         else s }}
+    {% set paired = p != s and p in units and s in units %}
+    {% set pick = p if paired and is_state(full[s], 'on') and not is_state(full[p], 'on')
+                       and is_number(soc) and soc | float < (100 if raw <= 10 else raw)
+                       and is_state('switch.' ~ p ~ '_rs485_control_mode', 'on')
+                       and has_value('select.' ~ p ~ '_force_mode')
+                       and not is_state(usable_sensors[p], 'off')
+                  else s %}
+    {% set other = s if pick == p else p %}
+    {{ other if paired and is_state(usable_sensors[pick], 'off')
+                and not is_state(usable_sensors[other], 'off') else pick }}
+  # Whether each role's battery can be driven right now.
+  dis_ok: |-
+    {{ is_state('switch.' ~ dis_unit ~ '_rs485_control_mode', 'on')
+       and has_value('sensor.' ~ dis_unit ~ '_battery_soc') and has_value('select.' ~ dis_unit ~ '_force_mode') }}
+  chg_ok: |-
+    {{ is_state('switch.' ~ chg_unit ~ '_rs485_control_mode', 'on')
+       and has_value('sensor.' ~ chg_unit ~ '_battery_soc') and has_value('select.' ~ chg_unit ~ '_force_mode') }}
 conditions:
 # Both roles reading Battery B happens only while the picker is part way through a change.
 - condition: template
@@ -41,13 +62,7 @@ conditions:
        and not (states('sensor.marstek_primary') == units[1] and states('sensor.marstek_secondary') == units[1]) }}
 - condition: template
   value_template: |-
-    {{ has_value('sensor.marstek_grid_w')
-       and is_state('switch.' ~ dis_unit ~ '_rs485_control_mode', 'on')
-       and is_state('switch.' ~ chg_unit ~ '_rs485_control_mode', 'on')
-       and has_value('sensor.' ~ dis_unit ~ '_battery_soc')
-       and has_value('sensor.' ~ chg_unit ~ '_battery_soc')
-       and has_value('select.' ~ dis_unit ~ '_force_mode')
-       and has_value('select.' ~ chg_unit ~ '_force_mode') }}
+    {{ has_value('sensor.marstek_grid_w') and (dis_ok | bool or chg_ok | bool) }}
 - condition: state
   entity_id: binary_sensor.marstek_meter_healthy
   state: 'on'
@@ -176,8 +191,34 @@ actions:
       {{ states('sensor.marstek_primary') != states('sensor.marstek_secondary')
          and is_state('binary_sensor.marstek_battery_a_full', 'on')
          and is_state('binary_sensor.marstek_battery_b_full', 'on') }}
+    # A battery that cannot be driven may still be moving power. Never charge one from it, or
+    # discharge one into it: the claims remember what it was doing when last heard from.
+    lost: |-
+      {% set p = states('sensor.marstek_primary') %} {% set s = states('sensor.marstek_secondary') %}
+      {% set ns = namespace(out=[]) %}
+      {% for u in units if p != s
+            and not (is_state('switch.' ~ u ~ '_rs485_control_mode', 'on')
+                     and has_value('sensor.' ~ u ~ '_battery_soc') and has_value('select.' ~ u ~ '_force_mode')) %}
+        {% set ns.out = ns.out + [u] %}
+      {% endfor %}
+      {{ ns.out }}
+    lost_discharging: |-
+      {% set ns = namespace(found=false) %}
+      {% for u in lost if u != chg_unit
+            and states(claim_sensors[u].discharge) | float(0) > 30 %}
+        {% set ns.found = true %}
+      {% endfor %}
+      {{ ns.found }}
+    lost_charging: |-
+      {% set ns = namespace(found=false) %}
+      {% for u in lost if u != dis_unit
+            and states(claim_sensors[u].charge) | float(0) > 30 %}
+        {% set ns.found = true %}
+      {% endfor %}
+      {{ ns.found }}
     tgt_charge: |-
-      {% if chg_soc >= (target_soc | float(100)) or is_overnight_idle or both_full | bool %}
+      {% if chg_soc >= (target_soc | float(100)) or is_overnight_idle or both_full | bool
+            or not chg_ok | bool or lost_discharging | bool %}
         0
       {% elif chg_force_mode == 'charge' and (cur_chg_set | int(0)) >= (min_hold_w | int) %}
         {# Stop on the surplus measured now, not on the trimmed setpoint, which lags it. #}
@@ -198,7 +239,8 @@ actions:
         {% endif %}
       {% endif %}
     tgt_discharge: |-
-      {% set min_hold = dis_floor | int(80) %} {% if dis_soc <= (effective_min_soc | float(0)) or is_overnight_idle %}
+      {% set min_hold = dis_floor | int(80) %} {% if dis_soc <= (effective_min_soc | float(0)) or is_overnight_idle
+            or not dis_ok | bool or lost_charging | bool %}
         0
       {% elif dis_force_mode == 'discharge' and (cur_dis_set | int(0)) >= min_hold %}
         {% if delta < -(deadband | float(8)) %}
@@ -218,7 +260,8 @@ actions:
         {% endif %}
       {% endif %}
     actor: |-
-      {{ chg_unit if (tgt_charge | int(0)) >= (effective_chg_threshold | int(0)) else dis_unit }}
+      {{ chg_unit if (tgt_charge | int(0)) >= (effective_chg_threshold | int(0)) or not dis_ok | bool
+         else dis_unit }}
     actor_chg_set: |-
       {{ states('number.' ~ actor ~ '_set_charge_power') | float(0) }}
     actor_dis_set: |-

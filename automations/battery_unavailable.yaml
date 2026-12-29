@@ -1,0 +1,60 @@
+# Says when a battery cannot be used and the other has taken over its jobs, and clears the
+# message once it is back. The switching itself is in sensor.marstek_serving and demand_following.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek Failover: Battery Unavailable'
+description: Notifies while one of two batteries cannot be used. Does nothing with one battery.
+triggers:
+- trigger: state
+  entity_id:
+  - binary_sensor.marstek_battery_a_usable
+  - binary_sensor.marstek_battery_b_usable
+  to:
+  - 'on'
+  - 'off'
+# Who is covering can change just after a battery is marked out.
+- trigger: state
+  entity_id: sensor.marstek_serving
+conditions:
+- condition: template
+  value_template: >-
+    {{ states('sensor.marstek_primary') != states('sensor.marstek_secondary') }}
+actions:
+- variables:
+    message: >-
+      {% set names = {'marstek_venus_modbus': 'Battery A', 'garage_marstek_battery_b': 'Battery B'} %}
+      {% set usable = {'marstek_venus_modbus': 'binary_sensor.marstek_battery_a_usable',
+                       'garage_marstek_battery_b': 'binary_sensor.marstek_battery_b_usable'} %}
+      {% set ns = namespace(out=[], lines=[]) %}
+      {% for unit, name in names.items()
+            if is_state(usable[unit], 'off') %}
+        {% if is_state('switch.' ~ unit ~ '_rs485_control_mode', 'off') %}
+          {% set why = 'has RS485 control off' %}
+        {% elif has_value('sensor.' ~ unit ~ '_battery_soc') and has_value('select.' ~ unit ~ '_force_mode') %}
+          {% set why = 'is back and being checked' %}
+        {% else %}
+          {% set why = 'is not answering' %}
+        {% endif %}
+        {% set ns.out = ns.out + [unit] %}
+        {% set ns.lines = ns.lines + [name ~ ' ' ~ why ~ '.'] %}
+      {% endfor %}
+      {% set covering = states('sensor.marstek_serving') %}
+      {% if ns.out %}
+        {% set now_covering = 'Neither battery can be used.' if ns.out | count > 1
+           else names.get(covering, 'The other') ~ ' is covering the house.' %}
+        {{ ns.lines | join(' ') ~ ' ' ~ now_covering }}
+      {% endif %}
+- choose:
+  - conditions:
+    - condition: template
+      value_template: "{{ message | trim != '' }}"
+    sequence:
+    - action: persistent_notification.create
+      data:
+        notification_id: marstek_battery_unavailable
+        title: Marstek battery unavailable
+        message: '{{ message | trim }}'
+  default:
+  - action: persistent_notification.dismiss
+    data:
+      notification_id: marstek_battery_unavailable
+mode: queued
