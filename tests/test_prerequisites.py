@@ -6,7 +6,7 @@ import sys
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DOMAINS = "sensor|binary_sensor|number|select|switch|input_boolean|input_number|input_datetime|script|calendar|automation"
+DOMAINS = "sensor|binary_sensor|number|select|switch|input_boolean|input_number|input_datetime|input_select|script|calendar|automation"
 SERVICES = {"turn_on", "turn_off", "set_value", "select_option", "trigger", "get_events", "reload_config_entry"}
 
 
@@ -37,7 +37,7 @@ for path in ROOT.glob("*/*.yaml"):
     elif path.parent.name == "scripts":
         created.add("script." + slug(doc["alias"]))
     else:
-        for domain in ("input_boolean", "input_number", "input_datetime"):
+        for domain in ("input_boolean", "input_number", "input_datetime", "input_select"):
             created |= {f"{domain}.{key}" for key in doc.get(domain, {})}
         for block in doc.get("template", []):
             for domain in ("sensor", "binary_sensor"):
