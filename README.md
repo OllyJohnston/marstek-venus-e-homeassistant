@@ -88,13 +88,13 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
 **Raising the charge limit?** There are two maximums. The integration has its own max charge power setting, and the helper `input_number.marstek_discharging_charging_power` (in `packages/marstek_control.yaml`) accepts -600 to 1200 W. Home Assistant refuses a value outside that range, so raise the helper too.
 
-The free-window part of the overnight target assumes the window ends at 15:00.
-
 The shading table and the drain figures were measured on one roof and one house. Yours will differ, so treat the overnight target as a starting point.
 
 ## Free-electricity window (optional)
 
 Set `input_datetime.marstek_free_power_start`, choose 1 or 2 hours, and switch on `input_boolean.marstek_free_power_armed`. It was written for Octopus free-power sessions.
+
+If a session is booked for the coming day, the overnight charge may stop short of its usual target, to leave room in the battery for the free power. When working out how much room to leave, it assumes the session finishes at 15:00 (starting at 14:00 for one hour, or 13:00 for two). The free charge itself runs at whatever time you book, but for any other time the room left overnight may be too much or too little.
 
 ## Tests
 
