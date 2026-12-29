@@ -1,19 +1,37 @@
 # Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
+# With two batteries the secondary takes the solar and the primary covers the load; the other is
+# stood down before either is driven. With the picker on A only, both roles are Battery A.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Demand-Following
 description: Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
 triggers:
 - trigger: time_pattern
   seconds: /5
+variables:
+  units:
+  - marstek_venus_modbus
+  - garage_marstek_battery_b
+  charge_limit_sensors:
+    marstek_venus_modbus: sensor.marstek_charge_limit
+    garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
+  dis_unit: |-
+    {{ states('sensor.marstek_primary') }}
+  chg_unit: |-
+    {{ states('sensor.marstek_secondary') }}
 conditions:
-- condition: state
-  entity_id: switch.marstek_venus_modbus_rs485_control_mode
-  state: 'on'
+# Both roles reading Battery B happens only while the picker is part way through a change.
 - condition: template
   value_template: |-
-    {{ states('sensor.marstek_grid_w') not in ['unknown', 'unavailable'] and
-       states('sensor.marstek_venus_modbus_battery_soc') not in ['unknown', 'unavailable'] and
-       states('select.marstek_venus_modbus_force_mode') not in ['unknown', 'unavailable'] }}
+    {{ dis_unit in units and chg_unit in units and not (dis_unit == units[1] and chg_unit == units[1]) }}
+- condition: template
+  value_template: |-
+    {{ has_value('sensor.marstek_grid_w')
+       and is_state('switch.' ~ dis_unit ~ '_rs485_control_mode', 'on')
+       and is_state('switch.' ~ chg_unit ~ '_rs485_control_mode', 'on')
+       and has_value('sensor.' ~ dis_unit ~ '_battery_soc')
+       and has_value('sensor.' ~ chg_unit ~ '_battery_soc')
+       and has_value('select.' ~ dis_unit ~ '_force_mode')
+       and has_value('select.' ~ chg_unit ~ '_force_mode') }}
 - condition: state
   entity_id: binary_sensor.marstek_meter_healthy
   state: 'on'
@@ -27,37 +45,52 @@ conditions:
 actions:
 - variables:
     grid_w: '{{ states(''sensor.marstek_grid_w'') | float(0) }}'
-    soc: '{{ states(''sensor.marstek_venus_modbus_battery_soc'') | float(0) }}'
-    target_soc: '{% set raw = states(''number.marstek_venus_modbus_charge_to_soc'') | float(100) %} {{
-      100 if raw <= 10 else raw }}'
-    dis_cap: '{{ [states(''number.marstek_venus_modbus_max_discharge_power'') | float(600), 600] | min
-      | int }}'
-    chg_cap: '{{ [states(''number.marstek_venus_modbus_max_charge_power'') | float(1100), 1100, states(''sensor.marstek_charge_limit'')
-      | float(400)] | min | int }}'
+    chg_soc: |-
+      {{ states('sensor.' ~ chg_unit ~ '_battery_soc') | float(0) }}
+    dis_soc: |-
+      {{ states('sensor.' ~ dis_unit ~ '_battery_soc') | float(0) }}
+    target_soc: |-
+      {% set raw = states('number.' ~ chg_unit ~ '_charge_to_soc') | float(100) %} {{ 100 if raw <= 10 else raw }}
+    dis_cap: |-
+      {{ [states('number.' ~ dis_unit ~ '_max_discharge_power') | float(600), 600] | min | int }}
+    chg_cap: |-
+      {{ [states('number.' ~ chg_unit ~ '_max_charge_power') | float(1100), 1100, states(charge_limit_sensors[chg_unit]) | float(400)] | min | int }}
     grid_offset: 0
     deadband: |-
-      {% if is_state('select.marstek_venus_modbus_force_mode', 'charge')
-            and (states('number.marstek_venus_modbus_set_charge_power') | int(0)) >= 10 %}
+      {% if is_state('select.' ~ chg_unit ~ '_force_mode', 'charge')
+            and (states('number.' ~ chg_unit ~ '_set_charge_power') | int(0)) >= 10 %}
       8
       {% else %}
       10
       {% endif %}
     trim_gate: 12
     effective_chg_threshold: 10
-    raw_inv_state: '{{ states(''sensor.marstek_venus_modbus_inverter_state'') | lower }}'
-    time_since_inv_state: '{% set ent = states[''sensor.marstek_venus_modbus_inverter_state''] %} {{ (now()
-      - ent.last_changed).total_seconds() if ent else 9999 }}'
-    cur_force_mode: '{{ states(''select.marstek_venus_modbus_force_mode'') | lower }}'
-    cur_chg_set: '{{ states(''number.marstek_venus_modbus_set_charge_power'') | float(0) }}'
-    cur_dis_set: '{{ states(''number.marstek_venus_modbus_set_discharge_power'') | float(0) }}'
-    time_since_chg: '{% set entity = states[''number.marstek_venus_modbus_set_charge_power''] %} {{ (now()
-      - entity.last_changed).total_seconds() if entity else 9999 }}'
-    time_since_dis: '{% set entity = states[''number.marstek_venus_modbus_set_discharge_power''] %} {{
-      (now() - entity.last_changed).total_seconds() if entity else 9999 }}'
-    is_charging_now: '{{ raw_inv_state == ''charge'' }}'
+    chg_inv_state: |-
+      {{ states('sensor.' ~ chg_unit ~ '_inverter_state') | lower }}
+    dis_inv_state: |-
+      {{ states('sensor.' ~ dis_unit ~ '_inverter_state') | lower }}
+    time_since_inv_state: |-
+      {% set ent = states['sensor.' ~ chg_unit ~ '_inverter_state'] %} {{ (now() - ent.last_changed).total_seconds() if ent else 9999 }}
+    chg_force_mode: |-
+      {{ states('select.' ~ chg_unit ~ '_force_mode') | lower }}
+    dis_force_mode: |-
+      {{ states('select.' ~ dis_unit ~ '_force_mode') | lower }}
+    cur_chg_set: |-
+      {{ states('number.' ~ chg_unit ~ '_set_charge_power') | float(0) }}
+    cur_dis_set: |-
+      {{ states('number.' ~ dis_unit ~ '_set_discharge_power') | float(0) }}
+    time_since_chg: |-
+      {% set entity = states['number.' ~ chg_unit ~ '_set_charge_power'] %} {{ (now() - entity.last_changed).total_seconds() if entity else 9999 }}
+    time_since_dis: |-
+      {% set entity = states['number.' ~ dis_unit ~ '_set_discharge_power'] %} {{ (now() - entity.last_changed).total_seconds() if entity else 9999 }}
+    dis_time_since_chg: |-
+      {% set entity = states['number.' ~ dis_unit ~ '_set_charge_power'] %} {{ (now() - entity.last_changed).total_seconds() if entity else 9999 }}
+    dis_is_discharging: |-
+      {{ dis_inv_state == 'discharge' or dis_force_mode == 'discharge' or (cur_dis_set | int(0)) > 0 }}
+    is_charging_now: '{{ chg_inv_state == ''charge'' }}'
     was_charging_recently: |-
       {{ is_charging_now | bool or (
-        raw_inv_state == 'standby' and
+        chg_inv_state == 'standby' and
         (time_since_inv_state | float(9999)) < 60 and
         (time_since_chg | float(9999)) < (time_since_dis | float(9999))
       ) }}
@@ -68,9 +101,14 @@ actions:
     is_pre_generation: '{{ now().hour < 17 }}'
     base_floor: 12
     dis_floor: 80
-    hysteresis_buffer: "{% if not (raw_inv_state == 'discharge' or cur_force_mode == 'discharge' or (cur_dis_set\
-      \ | int(0)) > 0) and \n      (is_charging_now or was_charging_recently or (time_since_chg | float(9999))\
-      \ < (time_since_dis | float(9999))) %}\n  1.5\n{% else %}\n  0\n{% endif %}"
+    # The extra floor margin follows the discharging battery's own history.
+    hysteresis_buffer: |-
+      {% if not (dis_is_discharging | bool)
+            and (dis_inv_state == 'charge' or (dis_time_since_chg | float(9999)) < (time_since_dis | float(9999))) %}
+        1.5
+      {% else %}
+        0
+      {% endif %}
     effective_min_soc: '{{ (base_floor | float(0)) + (hysteresis_buffer | float(0)) }}'
     wake_dis_threshold: |-
       {% if was_charging_recently | bool and (grid_w | float(0)) <= 30 %}
@@ -81,27 +119,31 @@ actions:
         100
       {% endif %}
     effective_dis_threshold: |-
-      {% if raw_inv_state == 'discharge' or cur_force_mode == 'discharge' or (cur_dis_set | int(0)) > 0 %}
+      {% if dis_is_discharging | bool %}
         {{ dis_floor | int(80) }}
       {% else %}
         {{ wake_dis_threshold | int(100) }}
       {% endif %}
+    # What both batteries are being told to do, whichever role they hold.
     expected_ac: |-
-      {% if cur_force_mode == 'charge' %}
-        {{ cur_chg_set | float(0) }}
-      {% elif cur_force_mode == 'discharge' %}
-        {{ -(cur_dis_set | float(0)) }}
-      {% else %}
-        0
-      {% endif %}
+      {% set ac = namespace(total=0) %}
+      {% for u in units if is_state('switch.' ~ u ~ '_rs485_control_mode', 'on') %}
+        {% set mode = states('select.' ~ u ~ '_force_mode') | lower %}
+        {% if mode == 'charge' %}
+          {% set ac.total = ac.total + (states('number.' ~ u ~ '_set_charge_power') | float(0)) %}
+        {% elif mode == 'discharge' %}
+          {% set ac.total = ac.total - (states('number.' ~ u ~ '_set_discharge_power') | float(0)) %}
+        {% endif %}
+      {% endfor %}
+      {{ ac.total }}
     absolute_target: '{{ (grid_w | float(0)) - (expected_ac | float(0)) - (grid_offset | float(0)) }}'
     current_power: '{{ -(expected_ac | float(0)) }}'
     delta: '{{ absolute_target - current_power }}'
     gain: '{{ 0.5 if ((delta | float(0)) | abs) <= 150 else 1.0 }}'
     tgt_charge: |-
-      {% if soc >= (target_soc | float(100)) or is_overnight_idle %}
+      {% if chg_soc >= (target_soc | float(100)) or is_overnight_idle %}
         0
-      {% elif cur_force_mode == 'charge' and (cur_chg_set | int(0)) >= (effective_chg_threshold | int(10)) %}
+      {% elif chg_force_mode == 'charge' and (cur_chg_set | int(0)) >= (effective_chg_threshold | int(10)) %}
         {% if delta > (deadband | float(8)) %}
           {% set target = (cur_chg_set | float(0)) - ((delta | float(0)) * (gain | float(1))) %}
           {{ [target | round(0) | int, chg_cap | int] | min if target >= (effective_chg_threshold | float(10)) else 0 }}
@@ -120,9 +162,9 @@ actions:
         {% endif %}
       {% endif %}
     tgt_discharge: |-
-      {% set min_hold = dis_floor | int(80) %} {% if soc <= (effective_min_soc | float(0)) or is_overnight_idle %}
+      {% set min_hold = dis_floor | int(80) %} {% if dis_soc <= (effective_min_soc | float(0)) or is_overnight_idle %}
         0
-      {% elif cur_force_mode == 'discharge' and (cur_dis_set | int(0)) >= min_hold %}
+      {% elif dis_force_mode == 'discharge' and (cur_dis_set | int(0)) >= min_hold %}
         {% if delta < -(deadband | float(8)) %}
           {% set target = (cur_dis_set | float(0)) + ((delta | float(0)) * (gain | float(1))) %}
           {{ [([target | round(0) | int, min_hold] | max), dis_cap | int] | min if target >= min_hold else 0 }}
@@ -139,6 +181,52 @@ actions:
           0
         {% endif %}
       {% endif %}
+    actor: |-
+      {{ chg_unit if (tgt_charge | int(0)) >= (effective_chg_threshold | int(0)) else dis_unit }}
+    actor_chg_set: |-
+      {{ states('number.' ~ actor ~ '_set_charge_power') | float(0) }}
+    actor_dis_set: |-
+      {{ states('number.' ~ actor ~ '_set_discharge_power') | float(0) }}
+    actor_force_mode: |-
+      {{ states('select.' ~ actor ~ '_force_mode') | lower }}
+    to_stop: |-
+      {% set ns = namespace(out=[]) %}
+      {% for u in units if u != actor
+            and is_state('switch.' ~ u ~ '_rs485_control_mode', 'on')
+            and has_value('select.' ~ u ~ '_force_mode') %}
+        {% if (states('number.' ~ u ~ '_set_charge_power') | float(0)) > 0
+              or (states('number.' ~ u ~ '_set_discharge_power') | float(0)) > 0
+              or (states('select.' ~ u ~ '_force_mode') | lower) != 'standby' %}
+          {% set ns.out = ns.out + [u] %}
+        {% endif %}
+      {% endfor %}
+      {{ ns.out }}
+# Stop the other battery before driving the actor. A refused write ends the run here, so the two
+# never work against each other.
+- repeat:
+    for_each: '{{ to_stop }}'
+    sequence:
+    - action: number.set_value
+      target:
+        entity_id: number.{{ repeat.item }}_set_charge_power
+      data:
+        value: 0
+    - action: number.set_value
+      target:
+        entity_id: number.{{ repeat.item }}_set_discharge_power
+      data:
+        value: 0
+    - action: select.select_option
+      target:
+        entity_id: select.{{ repeat.item }}_force_mode
+      data:
+        option: standby
+- if:
+  - condition: template
+    value_template: '{{ to_stop | count > 0 }}'
+  then:
+  - delay:
+      seconds: 1
 - choose:
   - conditions:
     - condition: template
@@ -147,11 +235,11 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ (cur_dis_set | int(0)) > 0 }}'
+          value_template: '{{ (actor_dis_set | int(0)) > 0 }}'
         sequence:
         - action: number.set_value
           target:
-            entity_id: number.marstek_venus_modbus_set_discharge_power
+            entity_id: number.{{ actor }}_set_discharge_power
           data:
             value: 0
         - delay:
@@ -159,11 +247,11 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ cur_force_mode != ''charge'' }}'
+          value_template: '{{ actor_force_mode != ''charge'' }}'
         sequence:
         - action: select.select_option
           target:
-            entity_id: select.marstek_venus_modbus_force_mode
+            entity_id: select.{{ actor }}_force_mode
           data:
             option: charge
         - delay:
@@ -171,12 +259,12 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ ((tgt_charge | int(0)) - (cur_chg_set | int(0))) | abs >= (deadband | int(0))
+          value_template: '{{ ((tgt_charge | int(0)) - (actor_chg_set | int(0))) | abs >= (deadband | int(0))
             }}'
         sequence:
         - action: number.set_value
           target:
-            entity_id: number.marstek_venus_modbus_set_charge_power
+            entity_id: number.{{ actor }}_set_charge_power
           data:
             value: '{{ tgt_charge | int(0) }}'
   - conditions:
@@ -186,11 +274,11 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ (cur_chg_set | int(0)) > 0 }}'
+          value_template: '{{ (actor_chg_set | int(0)) > 0 }}'
         sequence:
         - action: number.set_value
           target:
-            entity_id: number.marstek_venus_modbus_set_charge_power
+            entity_id: number.{{ actor }}_set_charge_power
           data:
             value: 0
         - delay:
@@ -198,11 +286,11 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ cur_force_mode != ''discharge'' }}'
+          value_template: '{{ actor_force_mode != ''discharge'' }}'
         sequence:
         - action: select.select_option
           target:
-            entity_id: select.marstek_venus_modbus_force_mode
+            entity_id: select.{{ actor }}_force_mode
           data:
             option: discharge
         - delay:
@@ -210,13 +298,13 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ ((tgt_discharge | int(0)) - (cur_dis_set | int(0))) | abs >= (deadband |
-            int(0)) or (delta <= -(trim_gate | int(12)) and (cur_dis_set | int(0)) > (tgt_discharge |
+          value_template: '{{ ((tgt_discharge | int(0)) - (actor_dis_set | int(0))) | abs >= (deadband |
+            int(0)) or (delta <= -(trim_gate | int(12)) and (actor_dis_set | int(0)) > (tgt_discharge |
             int(0))) }}'
         sequence:
         - action: number.set_value
           target:
-            entity_id: number.marstek_venus_modbus_set_discharge_power
+            entity_id: number.{{ actor }}_set_discharge_power
           data:
             value: '{{ tgt_discharge | int(0) }}'
   - conditions:
@@ -227,21 +315,21 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ (cur_chg_set | int(0)) > 0 }}'
+          value_template: '{{ (actor_chg_set | int(0)) > 0 }}'
         sequence:
         - action: number.set_value
           target:
-            entity_id: number.marstek_venus_modbus_set_charge_power
+            entity_id: number.{{ actor }}_set_charge_power
           data:
             value: 0
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ (cur_dis_set | int(0)) > 0 }}'
+          value_template: '{{ (actor_dis_set | int(0)) > 0 }}'
         sequence:
         - action: number.set_value
           target:
-            entity_id: number.marstek_venus_modbus_set_discharge_power
+            entity_id: number.{{ actor }}_set_discharge_power
           data:
             value: 0
     - delay:
@@ -249,11 +337,11 @@ actions:
     - choose:
       - conditions:
         - condition: template
-          value_template: '{{ cur_force_mode != ''standby'' }}'
+          value_template: '{{ actor_force_mode != ''standby'' }}'
         sequence:
         - action: select.select_option
           target:
-            entity_id: select.marstek_venus_modbus_force_mode
+            entity_id: select.{{ actor }}_force_mode
           data:
             option: standby
 - action: input_number.set_value

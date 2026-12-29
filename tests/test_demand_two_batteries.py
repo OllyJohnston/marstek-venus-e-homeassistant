@@ -1,0 +1,215 @@
+"""The demand loop with two batteries, run against a simple model of the house and both units.
+
+Each tick runs the loop once and applies its writes one at a time, so the model can check
+that the two batteries never oppose each other, even part way through a run.
+"""
+import datetime as dt
+import pathlib
+import sys
+
+import yaml
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import ha_stub as ha
+from ha_run import allowed, run
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+LOOP = yaml.safe_load((ROOT / "automations" / "demand_following.yaml").read_text(encoding="utf-8"))
+A, B = "marstek_venus_modbus", "garage_marstek_battery_b"
+NAMES = {A: "A", B: "B"}
+LIMIT = {A: "sensor.marstek_charge_limit", B: "sensor.garage_marstek_battery_b_charge_limit"}
+NOON = dt.datetime(2026, 11, 7, 14, 0, tzinfo=ha.LDN)
+failures = []
+
+
+class World:
+    def __init__(self, primary=A, secondary=B):
+        self.load = self.solar = 0
+        self.now = NOON
+        self.values, self.changed = {}, {}
+        self.roles(primary, secondary)
+        for unit in (A, B):
+            self.put(f"switch.{unit}_rs485_control_mode", "on")
+            self.put(f"sensor.{unit}_battery_soc", "50")
+            self.put(f"number.{unit}_charge_to_soc", "100")
+            self.put(f"number.{unit}_max_charge_power", "1100")
+            self.put(f"number.{unit}_max_discharge_power", "600")
+            self.put(LIMIT[unit], "1100")
+            self.put(f"select.{unit}_force_mode", "standby")
+            self.put(f"number.{unit}_set_charge_power", "0")
+            self.put(f"number.{unit}_set_discharge_power", "0")
+            self.put(f"sensor.{unit}_inverter_state", "Standby")
+        self.put("binary_sensor.marstek_meter_healthy", "on")
+        self.writes = []
+
+    def put(self, entity, value):
+        value = str(value)
+        if self.values.get(entity) != value:
+            self.values[entity], self.changed[entity] = value, self.now
+
+    def roles(self, primary, secondary):
+        self.put("sensor.marstek_primary", primary)
+        self.put("sensor.marstek_secondary", secondary)
+
+    def power(self, unit):
+        """What the unit is doing: positive charging, negative discharging."""
+        if self.values[f"switch.{unit}_rs485_control_mode"] != "on":
+            return 0
+        mode = self.values[f"select.{unit}_force_mode"]
+        if mode == "charge":
+            return int(self.values[f"number.{unit}_set_charge_power"])
+        if mode == "discharge":
+            return -int(self.values[f"number.{unit}_set_discharge_power"])
+        return 0
+
+    def grid(self):
+        return self.load - self.solar + self.power(A) + self.power(B)
+
+    def states(self):
+        self.put("sensor.marstek_grid_w", self.grid())
+        for unit in (A, B):
+            state = {1: "Charge", -1: "Discharge", 0: "Standby"}[(self.power(unit) > 0) - (self.power(unit) < 0)]
+            self.put(f"sensor.{unit}_inverter_state", state)
+        ages = {k: (self.now - at).total_seconds() for k, at in self.changed.items()}
+        return dict(self.values), ages
+
+    def tick(self, label):
+        values, ages = self.states()
+        ran = allowed(LOOP, values, now=self.now, ages=ages)
+        if ran:
+            for action, target, data in run(LOOP, values, now=self.now, ages=ages):
+                if action == "number.set_value":
+                    self.put(target, data["value"])
+                elif action == "select.select_option":
+                    self.put(target, data["option"])
+                if target and not target.startswith("input_number."):
+                    self.writes.append(target)
+                if self.power(A) * self.power(B) < 0:
+                    failures.append(f"{label}: batteries opposing each other after {action} {target}")
+        self.now += dt.timedelta(seconds=5)
+        return ran
+
+    def settle(self, label, ticks=12):
+        for _ in range(ticks):
+            self.tick(label)
+        return self
+
+    def active(self):
+        """Units that hold a command."""
+        return [NAMES[u] for u in (A, B)
+                if self.values[f"select.{u}_force_mode"] != "standby"
+                or self.values[f"number.{u}_set_charge_power"] != "0"
+                or self.values[f"number.{u}_set_discharge_power"] != "0"]
+
+    def writes_to(self, unit):
+        return [w for w in self.writes if f".{unit}_" in w]
+
+
+def check(label, ok, detail=""):
+    if not ok:
+        failures.append(f"{label}  [{detail}]")
+
+
+def expect(world, label, a, b, tolerance=12):
+    got = (world.power(A), world.power(B))
+    check(label, abs(got[0] - a) <= tolerance and abs(got[1] - b) <= tolerance, f"A, B = {got}, want {(a, b)}")
+    busy = [n for n, p in (("A", a), ("B", b)) if p]
+    check(f"{label}: nothing else holds a command", world.active() == busy, f"holding: {world.active()}")
+
+
+# Surplus charges the secondary, a deficit discharges the primary, and each hands over to the other.
+w = World()
+w.load, w.solar = 200, 800
+expect(w.settle("surplus"), "surplus charges the secondary", 0, 600)
+w.load, w.solar = 400, 0
+expect(w.settle("surplus to deficit"), "then a deficit moves to the primary", -400, 0)
+w.load, w.solar = 100, 900
+expect(w.settle("deficit to surplus"), "and surplus moves back to the secondary", 0, 800)
+
+w = World(primary=B, secondary=A)
+w.load = 400
+expect(w.settle("B primary"), "with B primary a deficit discharges B", 0, -400)
+w.load, w.solar = 100, 700
+expect(w.settle("B primary surplus"), "with B primary surplus charges A", 600, 0)
+
+# Limits belong to the battery doing the job.
+w = World()
+w.put(f"sensor.{B}_battery_soc", "100")
+w.solar = 500
+expect(w.settle("secondary full"), "a full secondary leaves the surplus to export", 0, 0)
+
+w = World()
+w.put(f"sensor.{A}_battery_soc", "12.0")
+w.put(f"sensor.{B}_battery_soc", "80")
+w.load = 400
+expect(w.settle("primary empty"), "an empty primary stays idle (failover is not built yet)", 0, 0)
+
+w = World()
+w.put(LIMIT[B], "400")
+w.solar = 900
+expect(w.settle("cold secondary"), "a cold secondary charges at its own 400 W limit", 0, 400)
+
+w = World()
+w.put(f"number.{B}_max_discharge_power", "300")
+w.roles(B, A)
+w.load = 500
+expect(w.settle("primary's discharge limit"), "the primary's own discharge limit applies", 0, -300)
+
+# Changing the picker while a battery is working stops the one that loses its job.
+w = World(primary=A, secondary=A)
+w.load = 400
+expect(w.settle("A only"), "A only discharges A", -400, 0)
+w.roles(B, A)
+expect(w.settle("A only to B primary"), "making B primary stops A and starts B", 0, -400)
+
+w = World()
+w.solar = 600
+expect(w.settle("A primary"), "B charges as secondary", 0, 600)
+w.roles(A, A)
+expect(w.settle("back to A only"), "going back to A only stops B and charges A", 600, 0)
+
+w = World()
+w.roles(B, A)
+w.load = 400
+w.settle("B discharging")
+w.roles(A, A)
+expect(w.settle("B dropped"), "B is stopped when both roles move to A", -400, 0)
+
+# A battery that cannot be stopped keeps the other one from starting against it.
+w = World()
+w.solar = 600
+w.settle("B charging")
+w.load, w.solar = 400, 0
+values, ages = w.states()
+calls = run(LOOP, values, now=w.now, ages=ages, refuse={f"number.{B}_set_charge_power"})
+check("a refused stop ends the run", not [c for c in calls if c[1] and f".{A}_" in c[1]], calls)
+
+# A only never touches a battery that is idle, out of reach or not under RS485 control.
+for label, entity, value in (
+    ("B idle", f"select.{B}_force_mode", "standby"),
+    ("B's RS485 off", f"switch.{B}_rs485_control_mode", "off"),
+    ("B unavailable", f"select.{B}_force_mode", "unavailable"),
+):
+    w = World(primary=A, secondary=A)
+    w.put(entity, value)
+    w.load = 400
+    w.settle(label)
+    check(f"A only, {label}: A still follows the load", w.power(A) == -400, w.power(A))
+    check(f"A only, {label}: B is not written to", not w.writes_to(B), w.writes_to(B))
+
+# The loop does not run when it cannot tell which battery to use.
+for label, primary, secondary, entity, value in (
+    ("both roles reading B (mid-swap)", B, B, None, None),
+    ("primary unknown", "unknown", A, None, None),
+    ("secondary unavailable", A, "unavailable", None, None),
+    ("secondary's RS485 off", A, B, f"switch.{B}_rs485_control_mode", "off"),
+    ("primary's charge level missing", B, A, f"sensor.{B}_battery_soc", "unavailable"),
+):
+    w = World(primary=primary, secondary=secondary)
+    if entity:
+        w.put(entity, value)
+    w.load = 400
+    check(f"does not run with {label}", not w.tick(label))
+
+print("\n".join(failures) or "ALL PASSED")
+sys.exit(1 if failures else 0)

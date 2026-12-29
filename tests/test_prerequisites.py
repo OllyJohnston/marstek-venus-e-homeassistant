@@ -21,9 +21,9 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
-# <domain>.{{ unit }}_<name> stands for one entity on each battery.
+# <domain>.{{ unit }}_<name>, or ' ~ unit ~ ' in a template, stands for one entity on each battery.
 UNITS = ("marstek_venus_modbus", "garage_marstek_battery_b")
-TEMPLATED = re.compile(rf"\b({DOMAINS})\.(?:\{{\{{ unit \}}\}}|' ~ unit ~ ')_([a-z0-9_]+)")
+TEMPLATED = re.compile(rf"\b({DOMAINS})\.(?:\{{\{{ [\w.]+ \}}\}}|' ~ [\w.]+ ~ ')_([a-z0-9_]+)")
 
 created, used = set(), set()
 for path in ROOT.glob("*/*.yaml"):

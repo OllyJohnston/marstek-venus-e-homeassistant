@@ -8,7 +8,7 @@ import ha_stub as ha
 BASE = Path(__file__).resolve().parent.parent
 SPEC = BASE / 'automations/demand_following.yaml'
 NOW = dt.datetime(2026, 11, 7, 20, 15, 0, tzinfo=dt.timezone.utc)
-RAW0 = {'sensor.day_type_today': 'Saturday', 'sensor.day_type_tomorrow': 'Sunday', 'sensor.marstek_grid_w': '0', 'sensor.marstek_venus_modbus_battery_soc': '50', 'number.marstek_venus_modbus_charge_to_soc': '100', 'number.marstek_venus_modbus_max_discharge_power': '600', 'number.marstek_venus_modbus_max_charge_power': '1100', 'sensor.marstek_charge_limit': '1100', 'number.marstek_venus_modbus_set_charge_power': '0', 'number.marstek_venus_modbus_set_discharge_power': '200', 'sensor.marstek_venus_modbus_inverter_state': 'Discharge', 'select.marstek_venus_modbus_force_mode': 'discharge'}
+RAW0 = {'sensor.marstek_primary': 'marstek_venus_modbus', 'sensor.marstek_secondary': 'marstek_venus_modbus', 'switch.marstek_venus_modbus_rs485_control_mode': 'on', 'sensor.day_type_today': 'Saturday', 'sensor.day_type_tomorrow': 'Sunday', 'sensor.marstek_grid_w': '0', 'sensor.marstek_venus_modbus_battery_soc': '50', 'number.marstek_venus_modbus_charge_to_soc': '100', 'number.marstek_venus_modbus_max_discharge_power': '600', 'number.marstek_venus_modbus_max_charge_power': '1100', 'sensor.marstek_charge_limit': '1100', 'number.marstek_venus_modbus_set_charge_power': '0', 'number.marstek_venus_modbus_set_discharge_power': '200', 'sensor.marstek_venus_modbus_inverter_state': 'Discharge', 'select.marstek_venus_modbus_force_mode': 'discharge'}
 AGES0 = {'sensor.marstek_venus_modbus_inverter_state': 100, 'number.marstek_venus_modbus_set_charge_power': 1000, 'number.marstek_venus_modbus_set_discharge_power': 5}
 results: list[tuple[bool, str, str]] = []
 
@@ -20,7 +20,7 @@ def render(overrides: dict | None=None, spec: Path=SPEC, now: dt.datetime=NOW):
     values = dict(RAW0)
     values.update(overrides or {})
     S = ha.States({k: ha.St(v, now - dt.timedelta(seconds=AGES0.get(k, 0))) for k, v in values.items()})
-    ctx, errors = ha.render_vars(actions[0]['variables'], S, now=now)
+    ctx, errors = ha.render_vars({**doc['variables'], **actions[0]['variables']}, S, now=now)
     return (ctx, errors, doc, actions)
 
 def disc(grid: float, **kw) -> dict:
@@ -74,9 +74,9 @@ trig = doc.get('triggers') or doc.get('trigger') or []
 check('trigger is time_pattern seconds:/5', any((str(t.get('trigger')) == 'time_pattern' and str(t.get('seconds')) == '/5' for t in trig)), str(trig))
 conds = doc.get('conditions') or doc.get('condition') or []
 cblob = str(conds)
-check('guard: RS485 control mode switch', 'switch.marstek_venus_modbus_rs485_control_mode' in cblob)
+check('guard: RS485 control mode switch', '_rs485_control_mode' in cblob)
 check('guard: meter health sensor', 'binary_sensor.marstek_meter_healthy' in cblob)
-check('guard: availability of grid_w / soc / force_mode', all((s in cblob for s in ('sensor.marstek_grid_w', 'sensor.marstek_venus_modbus_battery_soc', 'select.marstek_venus_modbus_force_mode'))))
+check('guard: availability of grid_w / soc / force_mode', all((s in cblob for s in ('sensor.marstek_grid_w', '_battery_soc', '_force_mode'))))
 check('guard: time window 05:30:00 -> 00:30:00', '05:30:00' in cblob and '00:30:00' in cblob)
 check('guard: free-window latch', 'input_boolean.marstek_free_power_active' in cblob and 'input_number.marstek_free_power_hours' in cblob)
 check('mode single + max_exceeded silent', doc.get('mode') == 'single' and doc.get('max_exceeded') == 'silent', f"{doc.get('mode')} / {doc.get('max_exceeded')}")
@@ -120,7 +120,7 @@ check('trim_gate is the literal 12', disc(0)['trim_gate'] == 12)
 check('soc >= target_soc forbids charging', render({'sensor.marstek_venus_modbus_battery_soc': '100'})[0]['tgt_charge'] == 0)
 check('soc <= effective_min_soc forbids discharging', render({'sensor.marstek_venus_modbus_battery_soc': '12'})[0]['tgt_discharge'] == 0)
 check('is_overnight_idle is wired into both targets', 'is_overnight_idle' in str(actions[0]['variables'].get('tgt_charge', '')) or 'is_overnight_idle' in str(actions[0]['variables'].get('tgt_discharge', '')))
-choose = actions[1]['choose']
+choose = next(a['choose'] for a in actions if 'choose' in a)
 check('three branches: charge, discharge, standby', len(choose) == 3, str(len(choose)))
 b0 = leaves(choose[0]['sequence'])
 k0 = [x['kind'] for x in b0]
@@ -173,7 +173,7 @@ q = chr(34)
 m1 = mutated("{{ states(''sensor.marstek_grid_w'') | float(0) }}", "{{ 0 - (states(''sensor.marstek_grid_w'') | float(0)) }}")
 c1, *_ = render({'sensor.marstek_grid_w': '100'}, spec=m1)
 check('MUTATION: an inverted grid_w is caught by the sign test', not c1['tgt_discharge'] > 200, f"tgt_discharge={c1['tgt_discharge']} (should have failed)")
-m2 = mutated("\n            and (states('number.marstek_venus_modbus_set_charge_power') | int(0)) >= 10 %}\n      8\n", "\n            and (states('number.marstek_venus_modbus_set_charge_power') | int(0)) >= 10 %}\n      12\n")
+m2 = mutated("\n            and (states('number.' ~ chg_unit ~ '_set_charge_power') | int(0)) >= 10 %}\n      8\n", "\n            and (states('number.' ~ chg_unit ~ '_set_charge_power') | int(0)) >= 10 %}\n      12\n")
 c2, *_ = render({'select.marstek_venus_modbus_force_mode': 'charge', 'sensor.marstek_venus_modbus_inverter_state': 'Charge', 'number.marstek_venus_modbus_set_charge_power': '400', 'number.marstek_venus_modbus_set_discharge_power': '0'}, spec=m2)
 check('MUTATION: charge deadband 8 -> 12 is caught', c2['deadband'] != 8, str(c2['deadband']))
 m3 = mutated('dis_floor: 80', 'dis_floor: 40')
@@ -210,12 +210,12 @@ check('trim gate: that write moves under the plain deadband, so the old guard wo
 check('trim gate is DOWN only: a 16 W import error does NOT write', not writes(16))
 check('trim gate: a large export error still writes, as before', writes(-60))
 check('trim gate: inside the deadband nothing writes', not writes(-5))
-ZEROING = "    - choose:\n      - conditions:\n        - condition: template\n          value_template: '{{ (cur_dis_set | int(0)) > 0 }}'\n        sequence:\n        - action: number.set_value\n          target:\n            entity_id: number.marstek_venus_modbus_set_discharge_power\n          data:\n            value: 0\n        - delay:\n            seconds: 1\n"
+ZEROING = "    - choose:\n      - conditions:\n        - condition: template\n          value_template: '{{ (actor_dis_set | int(0)) > 0 }}'\n        sequence:\n        - action: number.set_value\n          target:\n            entity_id: number.{{ actor }}_set_discharge_power\n          data:\n            value: 0\n        - delay:\n            seconds: 1\n"
 m4txt = SPEC.read_text(encoding='utf-8')
 assert ZEROING in m4txt
 m4 = Path(tempfile.mkdtemp()) / SPEC.name
 m4.write_text(m4txt.replace(ZEROING, '', 1), encoding='utf-8')
-b4 = leaves(ha.load_spec(m4)[2][1]['choose'][0]['sequence'])
+b4 = leaves(next(a['choose'] for a in ha.load_spec(m4)[2] if 'choose' in a)[0]['sequence'])
 check('MUTATION: removing the discharge zeroing breaks the ordering check', not ('set_discharge_power' in act(b4[0])[1] and str(act(b4[0])[2].get('value')) == '0'), str([x['kind'] for x in b4]))
 passed = sum((1 for ok, _, _ in results if ok))
 for ok, label, detail in results:

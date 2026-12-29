@@ -44,9 +44,9 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
 ## Second battery (in progress on this branch)
 
-So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery` and `modbus_recovery_b`) and by the start-up routine, which puts the second one under RS485 control and stands it by. Nothing here charges or discharges it.
+So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery` and `modbus_recovery_b`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. There is no failover yet, the overnight and free-window charges still run only the first battery, so leave the picker on **A only**.
 
-`input_select.marstek_primary_override` picks which battery is primary, through `sensor.marstek_primary` and `sensor.marstek_secondary`: **A only** (the default, both roles on the first battery), **A**, **B**, or **Auto**, which swaps them daily at 00:31. No automation reads them yet.
+`input_select.marstek_primary_override` picks which battery is primary, through `sensor.marstek_primary` and `sensor.marstek_secondary`: **A only** (the default, both roles on the first battery), **A**, **B**, or **Auto**, which swaps them daily at 00:31. `demand_following` reads them, and on **A only** it also stops the second battery if it finds it holding a command.
 
 Add the second battery as another entry of the integration. The automations expect its entity IDs to start `garage_marstek_battery_b_`, for example `sensor.garage_marstek_battery_b_battery_soc`. That is how Home Assistant builds them for a device named "Marstek Battery B" in an area called Garage, so if your names differ, rename the IDs or change the prefix in these files. The first battery keeps its `marstek_venus_modbus_` IDs.
 

@@ -23,6 +23,10 @@ def holds(cond, ctx):
         return ctx['trigger'].get('id') in ids
     if kind == 'state':
         return ctx['states'](cond['entity_id']) == cond['state']
+    if kind == 'time':
+        clock = ctx['now']().strftime('%H:%M:%S')
+        after, before = cond.get('after', '00:00:00'), cond.get('before', '24:00:00')
+        return after <= clock < before if after < before else clock >= after or clock < before
     if kind == 'template':
         return render(cond['value_template'], ctx) is True
     if kind == 'numeric_state':
@@ -53,12 +57,15 @@ def execute(steps, ctx, calls, refuse):
             else:
                 execute(step.get('default', []), ctx, calls, refuse)
         elif 'repeat' in step:
-            for item in step['repeat']['for_each']:
+            for item in render(step['repeat']['for_each'], ctx):
                 execute(step['repeat']['sequence'], dict(ctx, repeat={'item': item}), calls, refuse)
         elif 'wait_template' in step:
             if render(step['wait_template'], ctx) is not True:
                 raise Waiting(step['wait_template'])
-        elif 'delay' not in step:
+        elif 'delay' in step:
+            if ctx.get('keep_delays'):
+                calls.append(('delay', None, step['delay']))
+        else:
             target = render(step.get('target', {}).get('entity_id'), ctx)
             data = {k: render(v, ctx) for k, v in step.get('data', {}).items()}
             calls.append((step['action'], target, data))
@@ -66,10 +73,25 @@ def execute(steps, ctx, calls, refuse):
                 raise Refused(target)
 
 
-def run(automation, states, refuse=(), now=None, fields=None, **trigger):
+def context(automation, states, now=None, ages=None):
+    """The template context of one run, with the automation's own top-level variables."""
+    ctx = ha.make_ctx(ha.build_state(states, ages), now)
+    for key, value in automation.get('variables', {}).items():
+        ctx[key] = render(value, ctx)
+    return ctx
+
+
+def allowed(automation, states, now=None, ages=None):
+    """Whether the automation's conditions let a run start."""
+    ctx = context(automation, states, now, ages)
+    return all(holds(c, ctx) for c in automation.get('conditions', []))
+
+
+def run(automation, states, refuse=(), now=None, fields=None, ages=None, delays=False, **trigger):
     """The service calls one automation or script run makes, as (action, target entity, data)."""
-    ctx = ha.make_ctx(ha.build_state(states), now)
+    ctx = context(automation, states, now, ages)
     ctx['trigger'] = trigger
+    ctx['keep_delays'] = delays
     ctx.update(fields or {})
     calls = []
     try:
