@@ -75,7 +75,7 @@ expect("{{ today_at('04:15').strftime('%d %H:%M %z') }}", '02 04:15 +0100')
 print('\ndemand loop with the charge limit sensor missing:')
 _, doc, actions = ha.load_spec(LOOP)
 ctx, errors = ha.render_vars({**doc['variables'], **actions[0]['variables']}, ha.build_state({
-    'sensor.marstek_primary': 'marstek_venus_modbus',
+    'sensor.marstek_primary': 'marstek_venus_modbus', 'sensor.marstek_serving': 'marstek_venus_modbus',
     'sensor.marstek_secondary': 'marstek_venus_modbus',
     'number.marstek_venus_modbus_max_charge_power': '1100',
     'sensor.marstek_venus_modbus_battery_soc': '50',

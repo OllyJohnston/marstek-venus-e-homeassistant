@@ -32,6 +32,10 @@ input_datetime:
     has_date: true
     name: Marstek Free Power Start
     icon: mdi:battery
+input_text:
+  marstek_failover_latch:
+    name: Marstek Failover Latch
+    icon: mdi:battery-alert
 input_select:
   marstek_primary_override:
     name: Marstek Primary Override
@@ -111,6 +115,16 @@ template:
       {% set a_first = states('sensor.marstek_primary') == 'marstek_venus_modbus' %}
       {% set paired = states('input_select.marstek_primary_override') in ['A', 'Auto'] %}
       {{ 'garage_marstek_battery_b' if a_first and paired else 'marstek_venus_modbus' }}
+  # The battery that covers the house: the secondary once today's primary has been latched as empty.
+  - name: Marstek Serving
+    default_entity_id: sensor.marstek_serving
+    unique_id: marstek_serving
+    state: |-
+      {% set p = states('sensor.marstek_primary') %}
+      {% set s = states('sensor.marstek_secondary') %}
+      {% set day = (now() - timedelta(minutes=31)).toordinal() %}
+      {{ s if p != s and s in ['marstek_venus_modbus', 'garage_marstek_battery_b']
+              and states('input_text.marstek_failover_latch') == day ~ ':' ~ p else p }}
   - name: Marstek Grid Power (W)
     default_entity_id: sensor.marstek_grid_w
     unique_id: marstek_grid_w

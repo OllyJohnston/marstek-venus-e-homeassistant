@@ -11,7 +11,7 @@ import yaml
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ha_stub as ha
-from ha_run import allowed, run
+from ha_run import allowed, render, run
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOOP = yaml.safe_load((ROOT / "automations" / "demand_following.yaml").read_text(encoding="utf-8"))
@@ -20,6 +20,14 @@ NAMES = {A: "A", B: "B"}
 LIMIT = {A: "sensor.marstek_charge_limit", B: "sensor.garage_marstek_battery_b_charge_limit"}
 NOON = dt.datetime(2026, 11, 7, 14, 0, tzinfo=ha.LDN)
 failures = []
+LATCH = "input_text.marstek_failover_latch"
+PACKAGE = yaml.safe_load((ROOT / "packages" / "marstek_control.yaml").read_text(encoding="utf-8"))
+SERVING = next(e["state"] for block in PACKAGE["template"] for e in block.get("sensor", [])
+               if e["name"] == "Marstek Serving")
+
+
+def latched(unit, day=NOON):
+    return f"{day.toordinal()}:{unit}"
 
 
 class World:
@@ -67,6 +75,8 @@ class World:
 
     def states(self):
         self.put("sensor.marstek_grid_w", self.grid())
+        self.put("sensor.marstek_serving",
+                 render(SERVING, ha.make_ctx(ha.build_state(self.values), self.now)))
         for unit in (A, B):
             state = {1: "Charge", -1: "Discharge", 0: "Standby"}[(self.power(unit) > 0) - (self.power(unit) < 0)]
             self.put(f"sensor.{unit}_inverter_state", state)
@@ -142,7 +152,7 @@ w = World()
 w.put(f"sensor.{A}_battery_soc", "12.0")
 w.put(f"sensor.{B}_battery_soc", "80")
 w.load = 400
-expect(w.settle("primary empty"), "an empty primary stays idle (failover is not built yet)", 0, 0)
+expect(w.settle("primary empty"), "an empty primary stays idle until it is latched", 0, 0)
 
 w = World()
 w.put(LIMIT[B], "400")
@@ -210,6 +220,59 @@ for label, primary, secondary, entity, value in (
         w.put(entity, value)
     w.load = 400
     check(f"does not run with {label}", not w.tick(label))
+
+# Failover: once latched the secondary covers the house and the primary is stood down first.
+for primary, secondary in ((A, B), (B, A)):
+    name = f"{NAMES[primary]} to {NAMES[secondary]}"
+    first = 0 if primary == A else 1
+    w = World(primary, secondary)
+    w.load = 300
+    w.settle(name)
+    w.put(f"sensor.{primary}_battery_soc", "12.4")
+    before = (-300, 0) if primary == A else (0, -300)
+    expect(w.settle(f"{name} before"), f"{name}: the primary keeps serving until it is latched", *before)
+    w.put(LATCH, latched(primary))
+    w.writes.clear()
+    check(f"{name}: the handover runs", w.tick(name))
+    after = (0, -300) if primary == A else (-300, 0)
+    expect(w, f"{name}: the secondary takes the whole load in one run", *after)
+    check(f"{name}: the primary is stopped before the secondary starts",
+          w.writes and f".{primary}_" in w.writes[0], w.writes)
+    w.put(f"sensor.{primary}_battery_soc", "14")
+    expect(w.settle(f"{name} latched"), f"{name}: a little charge back does not undo it", *after)
+    w.load, w.solar = 100, 700
+    expect(w.settle(f"{name} surplus"), f"{name}: solar still charges the secondary",
+           *((0, 600) if secondary == B else (600, 0)))
+
+w = World()
+w.load = 90
+w.put(f"select.{A}_force_mode", "discharge")
+w.put(f"number.{A}_set_discharge_power", "90")
+w.put(LATCH, latched(A))
+w.tick("small load")
+expect(w, "a small load being served is not dropped at the handover", 0, -90)
+
+w = World()
+w.load = 400
+w.put(f"sensor.{A}_battery_soc", "12.4")
+w.put(f"sensor.{B}_battery_soc", "12.0")
+w.put(LATCH, latched(A))
+expect(w.settle("both empty"), "both empty: both stand by", 0, 0)
+
+w = World()
+w.load = 400
+w.put(LATCH, latched(A))
+w.settle("latched")
+w.now = NOON + dt.timedelta(days=1)
+expect(w.settle("next day"), "the next day the primary serves again", -400, 0)
+
+w = World()
+w.load = 400
+w.put(LATCH, latched(A))
+w.put(f"select.{A}_force_mode", "unavailable")
+w.settle("primary away")
+check("after the switch an unreachable primary does not park the loop", w.power(B) == -400, w.power(B))
+check("and it is not written to", not w.writes_to(A), w.writes_to(A))
 
 print("\n".join(failures) or "ALL PASSED")
 sys.exit(1 if failures else 0)

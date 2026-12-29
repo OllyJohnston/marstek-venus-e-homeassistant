@@ -1,0 +1,42 @@
+# Switches the house to the secondary battery before the primary runs out.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek Failover: Primary Empty'
+description: >-
+  Records that today's primary is down to 12.50 %, so that the secondary covers the house from
+  then until 00:31. Does nothing with one battery, or if the secondary has no more to give.
+triggers:
+- trigger: template
+  # Time to switch. Also the condition, before and after the wait.
+  value_template: &empty >-
+    {% set p = states('sensor.marstek_primary') %}
+    {% set s = states('sensor.marstek_secondary') %}
+    {% set day = (now() - timedelta(minutes=31)).toordinal() %}
+    {% set soc = states('sensor.' ~ p ~ '_battery_soc') %}
+    {% set other = states('sensor.' ~ s ~ '_battery_soc') %}
+    {# Not overnight: the new day's primary may be empty until it has been charged. #}
+    {{ (now() >= today_at('05:30') or now() < today_at('00:30'))
+       and p != s and s in ['marstek_venus_modbus', 'garage_marstek_battery_b']
+       and is_number(soc) and soc | float <= 12.5
+       and is_number(other) and other | float > 12.5
+       and states('input_text.marstek_failover_latch') != day ~ ':' ~ p }}
+# A restart, or the roles swapping onto an empty battery, raises no new edge.
+- trigger: time_pattern
+  minutes: /1
+conditions:
+- condition: template
+  value_template: *empty
+actions:
+- delay:
+    seconds: 60
+- if:
+  - condition: template
+    value_template: *empty
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: input_text.marstek_failover_latch
+    data:
+      value: >-
+        {{ (now() - timedelta(minutes=31)).toordinal() }}:{{ states('sensor.marstek_primary') }}
+mode: single
+max_exceeded: silent

@@ -1,6 +1,7 @@
 # Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
-# With two batteries the secondary takes the solar and the primary covers the load; the other is
-# stood down before either is driven. With the picker on A only, both roles are Battery A.
+# With two batteries the secondary takes the solar and the primary covers the load, until the
+# primary is nearly empty and the secondary does both (sensor.marstek_serving). The other is stood
+# down before either is driven. With the picker on A only, every role is Battery A.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Demand-Following
 description: Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
@@ -15,14 +16,14 @@ variables:
     marstek_venus_modbus: sensor.marstek_charge_limit
     garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
   dis_unit: |-
-    {{ states('sensor.marstek_primary') }}
+    {{ states('sensor.marstek_serving') }}
   chg_unit: |-
     {{ states('sensor.marstek_secondary') }}
 conditions:
 # Both roles reading Battery B happens only while the picker is part way through a change.
 - condition: template
   value_template: |-
-    {{ dis_unit in units and chg_unit in units and not (dis_unit == units[1] and chg_unit == units[1]) }}
+    {{ dis_unit in units and chg_unit in units and not (states('sensor.marstek_primary') == units[1] and chg_unit == units[1]) }}
 - condition: template
   value_template: |-
     {{ has_value('sensor.marstek_grid_w')
@@ -85,8 +86,15 @@ actions:
       {% set entity = states['number.' ~ dis_unit ~ '_set_discharge_power'] %} {{ (now() - entity.last_changed).total_seconds() if entity else 9999 }}
     dis_time_since_chg: |-
       {% set entity = states['number.' ~ dis_unit ~ '_set_charge_power'] %} {{ (now() - entity.last_changed).total_seconds() if entity else 9999 }}
+    # Taking over from a primary that is still serving counts as already discharging, so a small
+    # load is not dropped at the handover.
+    taking_over: |-
+      {% set p = states('sensor.marstek_primary') %} {{ dis_unit != p
+         and states('select.' ~ p ~ '_force_mode') | lower == 'discharge'
+         and (states('number.' ~ p ~ '_set_discharge_power') | float(0)) > 0 }}
     dis_is_discharging: |-
-      {{ dis_inv_state == 'discharge' or dis_force_mode == 'discharge' or (cur_dis_set | int(0)) > 0 }}
+      {{ dis_inv_state == 'discharge' or dis_force_mode == 'discharge' or (cur_dis_set | int(0)) > 0
+         or taking_over | bool }}
     is_charging_now: '{{ chg_inv_state == ''charge'' }}'
     was_charging_recently: |-
       {{ is_charging_now | bool or (

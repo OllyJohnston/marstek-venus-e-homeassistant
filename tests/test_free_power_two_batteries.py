@@ -174,6 +174,14 @@ check(not w.commanded(A) and not w.commanded(B) and w.log[-1][1:] == (ACTIVE, "o
       "both roles reading B (picker mid-change): nothing charges", str(w.log))
 check(w.notes == ["marstek_free_power_not_charged"], "and you are told", str(w.notes))
 
+# After a failover it is the secondary that is covering the house when the window opens.
+w = World()
+w.set(B, mode="discharge", discharge_w=300)
+w.fire()
+check(w.get(B, "discharge_w") == 0 and w.when(B, "charge_w", 1100) is not None and w.finished(),
+      "secondary discharging after a failover: its discharge is zeroed and it charges", str(w.log))
+clean(w, "secondary discharging")
+
 print("\n  one battery (A only):")
 w = World(A, A)
 w.set(B, rs485="off", mode="discharge", discharge_w=200)
