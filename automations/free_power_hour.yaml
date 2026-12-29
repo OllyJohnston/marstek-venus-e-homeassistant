@@ -1,12 +1,26 @@
 # Optional. Charges during a free-electricity window. Set input_datetime.marstek_free_power_start to the window start and input_number.marstek_free_power_hours to 1 or 2. input_boolean.marstek_free_power_armed is your on/off switch; marstek_free_power_active is set by this automation only.
+# With two batteries the secondary charges first, and the primary only if the secondary fills.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Free Power Hour
 description: Optional. Charges during a free-electricity window. Set input_datetime.marstek_free_power_start
   to the window start and input_number.marstek_free_power_hours to 1 or 2. input_boolean.marstek_free_power_armed
-  is your on/off switch; marstek_free_power_active is set by this automation only.
+  is your on/off switch; marstek_free_power_active is set by this automation only. With two batteries
+  the secondary charges first, and the primary only if the secondary fills.
 triggers:
 - trigger: time
   at: input_datetime.marstek_free_power_start
+variables:
+  units:
+  - marstek_venus_modbus
+  - garage_marstek_battery_b
+  charge_limit_sensors:
+    marstek_venus_modbus: sensor.marstek_charge_limit
+    garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
+  primary: "{{ states('sensor.marstek_primary') }}"
+  secondary: "{{ states('sensor.marstek_secondary') }}"
+  paired: '{{ primary in units and secondary in units and primary != secondary }}'
+  # The batteries this window is run with: both, or just the first.
+  in_play: '{{ [primary, secondary] if paired else [units[0]] }}'
 actions:
 - variables:
     slot_ts: '{{ state_attr(''input_datetime.marstek_free_power_start'', ''timestamp'') | float(0) }}'
@@ -25,9 +39,13 @@ actions:
     - action: input_boolean.turn_on
       target:
         entity_id: input_boolean.marstek_free_power_active
-    - action: switch.turn_on
-      target:
-        entity_id: switch.marstek_venus_modbus_rs485_control_mode
+    - repeat:
+        for_each: '{{ in_play }}'
+        sequence:
+        - action: switch.turn_on
+          continue_on_error: true
+          target:
+            entity_id: switch.{{ repeat.item }}_rs485_control_mode
     - delay:
         minutes: 1
     - choose:
@@ -36,47 +54,156 @@ actions:
           entity_id: input_boolean.marstek_free_power_armed
           state: 'on'
         sequence:
-        - action: number.set_value
-          target:
-            entity_id: number.marstek_venus_modbus_charge_to_soc
-          data:
-            value: 100
+        - variables:
+            # The batteries to charge, in turn: the secondary, then the primary. One that is
+            # full or cannot take a charge is passed over, but the last still holds at 100 %.
+            queue: >-
+              {% if primary == units[1] and secondary == units[1] %}
+                []
+              {% elif not paired %}
+                {{ [units[0]] }}
+              {% else %}
+                {% set ns = namespace(usable=[], open=[]) %}
+                {% for unit in [secondary, primary]
+                   if is_state('switch.' ~ unit ~ '_rs485_control_mode', 'on')
+                      and has_value('sensor.' ~ unit ~ '_battery_soc')
+                      and has_value('select.' ~ unit ~ '_force_mode')
+                      and states(charge_limit_sensors[unit]) | int(400) > 0 %}
+                  {% set ns.usable = ns.usable + [unit] %}
+                  {% if states('sensor.' ~ unit ~ '_battery_soc') | float(0) < 100 %}
+                    {% set ns.open = ns.open + [unit] %}
+                  {% endif %}
+                {% endfor %}
+                {{ ns.open or ns.usable[-1:] }}
+              {% endif %}
+            # A minute before the slot ends, and never more than a slot's length from now.
+            deadline: '{{ [slot_ts, now().timestamp() - 60] | min + free_hours * 3600 - 60 }}'
+        - if:
+          - condition: template
+            value_template: '{{ queue | count == 0 }}'
+          then:
+          - action: persistent_notification.create
+            data:
+              title: Marstek free-power hour NOT CHARGED
+              notification_id: marstek_free_power_not_charged
+              message: Neither battery could take a charge, or the primary picker was mid-change.
+        - repeat:
+            for_each: '{{ queue }}'
+            sequence:
+            - variables:
+                unit: '{{ repeat.item }}'
+            # The next battery waits for the one before to fill, or to be stopped by temperature.
+            - wait_template: >-
+                {{ repeat.first or states('sensor.' ~ queue[0] ~ '_battery_soc') | float(0) >= 100
+                   or states(charge_limit_sensors[queue[0]]) | int(400) == 0 }}
+              timeout:
+                seconds: '{{ [deadline - now().timestamp(), 0] | max | int }}'
+              continue_on_timeout: true
+            - if:
+              - condition: template
+                value_template: '{{ wait.completed }}'
+              then:
+              # Stop any other battery that is holding a command.
+              - repeat:
+                  for_each: >-
+                    {% set ns = namespace(out=[]) %}
+                    {% for other in units
+                       if other != unit and is_state('switch.' ~ other ~ '_rs485_control_mode', 'on')
+                          and has_value('select.' ~ other ~ '_force_mode') %}
+                      {% if states('select.' ~ other ~ '_force_mode') | lower != 'standby'
+                            or states('number.' ~ other ~ '_set_charge_power') | float(0) > 0
+                            or states('number.' ~ other ~ '_set_discharge_power') | float(0) > 0 %}
+                        {% set ns.out = ns.out + [other] %}
+                      {% endif %}
+                    {% endfor %}
+                    {{ ns.out }}
+                  sequence:
+                  - action: number.set_value
+                    continue_on_error: true
+                    target:
+                      entity_id: number.{{ repeat.item }}_set_charge_power
+                    data:
+                      value: '0'
+                  - action: number.set_value
+                    continue_on_error: true
+                    target:
+                      entity_id: number.{{ repeat.item }}_set_discharge_power
+                    data:
+                      value: '0'
+                  - delay:
+                      seconds: 1
+                  - action: select.select_option
+                    continue_on_error: true
+                    target:
+                      entity_id: select.{{ repeat.item }}_force_mode
+                    data:
+                      option: standby
+              # Two batteries share a circuit, so the other must be confirmed stopped.
+              - wait_template: >-
+                  {% set other = units[1] if unit == units[0] else units[0] %}
+                  {{ not paired or (is_state('switch.' ~ other ~ '_rs485_control_mode', 'on')
+                     and states('select.' ~ other ~ '_force_mode') | lower == 'standby') }}
+                timeout:
+                  seconds: 10
+                continue_on_timeout: true
+              - if:
+                - condition: template
+                  value_template: '{{ wait.completed }}'
+                then:
+                - action: number.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: number.{{ unit }}_charge_to_soc
+                  data:
+                    value: 100
+                - delay:
+                    seconds: 1
+                - action: number.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: number.{{ unit }}_set_discharge_power
+                  data:
+                    value: '0'
+                - delay:
+                    seconds: 1
+                - action: select.select_option
+                  continue_on_error: true
+                  target:
+                    entity_id: select.{{ unit }}_force_mode
+                  data:
+                    option: charge
+                - delay:
+                    seconds: 1
+                - action: number.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: number.{{ unit }}_max_charge_power
+                  data:
+                    value: 1100
+                - delay:
+                    seconds: 1
+                - action: number.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: number.{{ unit }}_set_charge_power
+                  data:
+                    value: '{{ [1100, states(charge_limit_sensors[unit]) | int(400)] | min }}'
+                - action: input_number.set_value
+                  continue_on_error: true
+                  target:
+                    entity_id: input_number.marstek_discharging_charging_power
+                  data:
+                    value: '{{ [1100, states(charge_limit_sensors[unit]) | int(400)] | min }}'
+                else:
+                - action: persistent_notification.create
+                  data:
+                    title: Marstek free-power hour NOT CHARGED
+                    notification_id: marstek_free_power_not_charged
+                    message: >-
+                      The other battery could not be confirmed stopped, so
+                      {{ 'the second battery' if unit == units[1] else 'the first battery' }} was not charged.
         - delay:
-            seconds: 1
-        - action: number.set_value
-          target:
-            entity_id: number.marstek_venus_modbus_set_discharge_power
-          data:
-            value: '0'
-        - delay:
-            seconds: 1
-        - action: select.select_option
-          target:
-            entity_id: select.marstek_venus_modbus_force_mode
-          data:
-            option: charge
-        - delay:
-            seconds: 1
-        - action: number.set_value
-          target:
-            entity_id: number.marstek_venus_modbus_max_charge_power
-          data:
-            value: 1100
-        - delay:
-            seconds: 1
-        - action: number.set_value
-          target:
-            entity_id: number.marstek_venus_modbus_set_charge_power
-          data:
-            value: '{{ [1100, states(''sensor.marstek_charge_limit'') | int(400)] | min }}'
-        - action: input_number.set_value
-          continue_on_error: true
-          target:
-            entity_id: input_number.marstek_discharging_charging_power
-          data:
-            value: '{{ [1100, states(''sensor.marstek_charge_limit'') | int(400)] | min }}'
-        - delay:
-            minutes: '{{ (free_hours | int) * 60 - 2 }}'
+            seconds: '{{ [deadline - now().timestamp(), 0] | max | int }}'
       default:
       - action: persistent_notification.create
         data:
@@ -85,18 +212,22 @@ actions:
           message: The arm switch was turned OFF during the one-minute lead, so no charge was commanded
             and no register was written.  The latch has been cleared by the wind-down, so the demand loop
             is running normally again.
-    - action: number.set_value
-      continue_on_error: true
-      target:
-        entity_id: number.marstek_venus_modbus_set_charge_power
-      data:
-        value: '0'
-    - action: number.set_value
-      continue_on_error: true
-      target:
-        entity_id: number.marstek_venus_modbus_set_discharge_power
-      data:
-        value: '0'
+    # Wind-down: runs however the window went.
+    - repeat:
+        for_each: '{{ in_play }}'
+        sequence:
+        - action: number.set_value
+          continue_on_error: true
+          target:
+            entity_id: number.{{ repeat.item }}_set_charge_power
+          data:
+            value: '0'
+        - action: number.set_value
+          continue_on_error: true
+          target:
+            entity_id: number.{{ repeat.item }}_set_discharge_power
+          data:
+            value: '0'
     - action: input_number.set_value
       continue_on_error: true
       target:
@@ -105,12 +236,15 @@ actions:
         value: 0
     - delay:
         seconds: 1
-    - action: select.select_option
-      continue_on_error: true
-      target:
-        entity_id: select.marstek_venus_modbus_force_mode
-      data:
-        option: standby
+    - repeat:
+        for_each: '{{ in_play }}'
+        sequence:
+        - action: select.select_option
+          continue_on_error: true
+          target:
+            entity_id: select.{{ repeat.item }}_force_mode
+          data:
+            option: standby
     - delay:
         seconds: 1
     - action: input_boolean.turn_off

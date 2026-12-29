@@ -1,9 +1,4 @@
-"""The overnight charge with two batteries, run against a model of both units.
-
-Every write is applied one at a time, so the model can check after each one that the two
-charge setpoints stay within the circuit limit and that neither unit charges while the
-other discharges.
-"""
+"""The overnight charge with two batteries, run against a model of both units (world.py)."""
 import datetime as dt
 import pathlib
 import sys
@@ -13,16 +8,13 @@ import yaml
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import ha_stub as ha
 from ha_run import allowed, render, run
+from world import A, B, CIRCUIT_W, LIMIT, NAMES, RECORD
+from world import World as TwoBatteries
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 NIGHT = yaml.safe_load((ROOT / "automations" / "overnight_charge.yaml").read_text(encoding="utf-8"))
-A, B = "marstek_venus_modbus", "garage_marstek_battery_b"
-NAMES = {A: "A", B: "B"}
-LIMIT = {A: "sensor.marstek_charge_limit", B: "sensor.garage_marstek_battery_b_charge_limit"}
 SOLO_TARGET = "sensor.marstek_overnight_target_soc"
 SECOND_TARGET = "sensor.marstek_secondary_night_target"
-RECORD = "input_number.marstek_discharging_charging_power"
-CIRCUIT_W = 1600
 failures = []
 
 
@@ -36,69 +28,18 @@ def clock(hour, minute, second=0):
     return dt.datetime(2026, 12, 3, hour, minute, second, tzinfo=ha.LDN)
 
 
-class World:
+class World(TwoBatteries):
     def __init__(self, primary=A, secondary=B):
-        self.values = {"sensor.marstek_primary": primary, "sensor.marstek_secondary": secondary,
-                       SOLO_TARGET: "70", SECOND_TARGET: "50", RECORD: "0"}
-        for unit in (A, B):
-            self.values.update({
-                f"switch.{unit}_rs485_control_mode": "on",
-                f"sensor.{unit}_battery_soc": "30",
-                f"number.{unit}_charge_to_soc": "100",
-                f"number.{unit}_max_charge_power": "1100",
-                LIMIT[unit]: "1100",
-                f"select.{unit}_force_mode": "standby",
-                f"number.{unit}_set_charge_power": "0",
-                f"number.{unit}_set_discharge_power": "0",
-            })
-        self.writes, self.broken = [], []
-
-    def get(self, unit, name):
-        kind = {"mode": "select.{}_force_mode", "charge_w": "number.{}_set_charge_power",
-                "discharge_w": "number.{}_set_discharge_power", "ceiling": "number.{}_charge_to_soc",
-                "soc": "sensor.{}_battery_soc"}[name]
-        value = self.values[kind.format(unit)]
-        return value if name == "mode" else float(value)
-
-    def set(self, unit, **settings):
-        kinds = {"mode": "select.{}_force_mode", "charge_w": "number.{}_set_charge_power",
-                 "discharge_w": "number.{}_set_discharge_power", "ceiling": "number.{}_charge_to_soc",
-                 "soc": "sensor.{}_battery_soc", "rs485": "switch.{}_rs485_control_mode"}
-        for name, value in settings.items():
-            self.values[kinds[name].format(unit)] = str(value)
-
-    def under_control(self, unit):
-        """A setpoint left on a unit with RS485 off does nothing."""
-        return self.values[f"switch.{unit}_rs485_control_mode"] == "on"
-
-    def charging(self, unit):
-        return self.under_control(unit) and self.get(unit, "mode") == "charge" and self.get(unit, "charge_w") > 0
-
-    def discharging(self, unit):
-        return self.get(unit, "mode") == "discharge" and self.get(unit, "discharge_w") > 0
-
-    def _apply(self, states, action, target, data):
-        value = str(data.get("value", data.get("option")))
-        self.values[target] = value
-        states[target] = ha.St(value)
-        self.writes.append((action, target, value))
-        total = sum(self.get(u, "charge_w") for u in (A, B) if self.under_control(u))
-        if total > CIRCUIT_W:
-            self.broken.append(f"{total:.0f} W of charge setpoints after {target} = {value}")
-        for one, other in ((A, B), (B, A)):
-            if self.charging(one) and self.discharging(other):
-                self.broken.append(f"{NAMES[one]} charging while {NAMES[other]} discharges")
+        super().__init__(primary, secondary)
+        self.values.update({SOLO_TARGET: "70", SECOND_TARGET: "50"})
 
     def fire(self, now, trigger="check_loop", refuse=()):
         """One run of the automation, if its conditions let it start."""
-        self.writes = []
+        self.writes, self.live = [], None
         trigger = {"id": trigger}
         if allowed(NIGHT, self.values, now=now, **trigger):
-            run(NIGHT, self.values, refuse=refuse, now=now, on_call=self._apply, **trigger)
+            run(NIGHT, self.values, refuse=refuse, now=now, on_call=self.apply, **trigger)
         return self.writes
-
-    def wrote_to(self, unit):
-        return [w for w in self.writes if unit in w[1]]
 
 
 def template_triggers(world, now):

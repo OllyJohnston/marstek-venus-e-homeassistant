@@ -10,6 +10,13 @@ class Waiting(Exception):
     """A wait_template that is not true yet, so the run goes no further."""
 
 
+UNIT_SECONDS = {'hours': 3600, 'minutes': 60, 'seconds': 1}
+
+
+def seconds(spec, ctx):
+    return sum(float(render(value, ctx)) * UNIT_SECONDS[unit] for unit, value in spec.items())
+
+
 def render(value, ctx):
     if isinstance(value, str) and ('{{' in value or '{%' in value):
         return ha.native(ha.ENV.from_string(value).render(**ctx))
@@ -67,14 +74,23 @@ def perform(step, ctx, calls, refuse):
         else:
             execute(step.get('default', []), ctx, calls, refuse)
     elif 'repeat' in step:
-        for item in render(step['repeat']['for_each'], ctx):
-            execute(step['repeat']['sequence'], dict(ctx, repeat={'item': item}), calls, refuse)
+        items = list(render(step['repeat']['for_each'], ctx))
+        for index, item in enumerate(items, 1):
+            repeat = {'item': item, 'index': index, 'first': index == 1, 'last': index == len(items)}
+            execute(step['repeat']['sequence'], dict(ctx, repeat=repeat), calls, refuse)
     elif 'wait_template' in step:
-        if render(step['wait_template'], ctx) is not True:
+        ready = lambda: render(step['wait_template'], ctx) is True
+        done = ready()
+        if not done and 'timeout' in step and 'clock' in ctx:
+            done = ctx['clock'].passes(ctx['states'], seconds(step['timeout'], ctx), ready)
+        if not done and ('timeout' not in step or not step.get('continue_on_timeout', True)):
             raise Waiting(step['wait_template'])
+        ctx['wait'] = {'completed': done}
     elif 'delay' in step:
         if ctx.get('keep_delays'):
             calls.append(('delay', None, step['delay']))
+        if 'clock' in ctx:
+            ctx['clock'].passes(ctx['states'], seconds(step['delay'], ctx))
     else:
         target = render(step.get('target', {}).get('entity_id'), ctx)
         data = {k: render(v, ctx) for k, v in step.get('data', {}).items()}
@@ -100,10 +116,17 @@ def allowed(automation, states, now=None, ages=None, **trigger):
     return all(holds(c, ctx) for c in automation.get('conditions', []))
 
 
-def run(automation, states, refuse=(), now=None, fields=None, ages=None, delays=False, on_call=None, **trigger):
-    """The service calls one automation or script run makes, as (action, target entity, data)."""
-    ctx = context(automation, states, now, ages)
+def run(automation, states, refuse=(), now=None, fields=None, ages=None, delays=False, on_call=None,
+        clock=None, **trigger):
+    """The service calls one automation or script run makes, as (action, target entity, data).
+
+    A clock makes delays and timed waits pass time: it has now() and
+    passes(states, seconds, until), which says whether `until` came true.
+    """
+    ctx = context(automation, states, clock.now() if clock else now, ages)
     ctx['trigger'] = trigger
+    if clock:
+        ctx['clock'], ctx['now'] = clock, clock.now
     ctx['keep_delays'] = delays
     if on_call:
         # writes show up in the states that later steps of the same run read

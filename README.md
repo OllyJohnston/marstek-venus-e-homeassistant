@@ -44,7 +44,7 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
 ## Second battery (in progress on this branch)
 
-So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery` and `modbus_recovery_b`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. `overnight_charge` is written for both and likewise only tested in simulation (see below). There is no failover yet, and the free-window charge still runs only the first battery, so leave the picker on **A only**.
+So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery` and `modbus_recovery_b`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. `overnight_charge` is written for both and likewise only tested in simulation (see below). `free_power_hour` is written for both too, also only tested in simulation (see Free-electricity window). There is no failover yet, so leave the picker on **A only**.
 
 `input_select.marstek_primary_override` picks which battery is primary, through `sensor.marstek_primary` and `sensor.marstek_secondary`: **A only** (the default, both roles on the first battery), **A**, **B**, or **Auto**, which swaps them daily at 00:31. `demand_following` reads them, and on **A only** it also stops the second battery if it finds it holding a command.
 
@@ -90,7 +90,7 @@ Add the second battery as another entry of the integration. The automations expe
 | Cheap tariff window | 00:30 to 05:30 | `overnight_charge`, `demand_following`, `meter_failsafe`, `scripts/battery_startup.yaml` |
 | Discharge limit | 600 W | `demand_following`, `scripts/battery_startup.yaml` |
 | Charge limit | 1100 W (400 W when cold) | `demand_following`, `overnight_charge`, `free_power_hour` (also resets the device maximum), `scripts/battery_startup.yaml`, `charge_limit`, `marstek_control.yaml`, `marstek_forecast.yaml` |
-| Two-battery charging | 1600 W together, 1100 W each, secondary up to 50 % | `overnight_charge` (`circuit_limit_w`, `unit_limit_w`) and Marstek Secondary Night Target |
+| Two-battery charging | 1600 W together, 1100 W each, secondary up to 50 % | `overnight_charge` (`circuit_limit_w`, `unit_limit_w`) and Marstek Secondary Night Target. `free_power_hour` charges one at a time, so stays within them |
 | Calibration charge power | 800 W | `scripts/calibration_charge_start.yaml` |
 | Battery size | 5 kWh usable basis: 50 Wh per point, 20 points per kWh | `overnight_charge` and Overnight Target SoC |
 | Minimum charge level | 12 % | `demand_following` (`base_floor`) |
@@ -109,7 +109,9 @@ The shading table and the drain figures were measured on one roof and one house.
 
 Set `input_datetime.marstek_free_power_start`, choose 1 or 2 hours, and switch on `input_boolean.marstek_free_power_armed`. It was written for Octopus free-power sessions.
 
-If a session is booked for the coming day, the overnight charge may stop short of its usual target, to leave room in the battery for the free power. When working out how much room to leave, it assumes the session finishes at 15:00 (starting at 14:00 for one hour, or 13:00 for two). The free charge itself runs at whatever time you book, but for any other time the room left overnight may be too much or too little.
+With two batteries, the primary is stood by and the secondary charges. If the secondary fills before the window ends, it is stood by and the primary charges. Only one charges at a time, and only once the other is confirmed stopped: if it cannot be, nothing charges and you get a notification. A battery that is full, or too hot or below freezing to charge, is passed over. On **A only** the window behaves as with one battery, and a second battery left holding a command is stopped first.
+
+With one battery, if a session is booked for the coming day, the overnight charge may stop short of its usual target, to leave room for the free power. With two batteries it does not yet. When working out how much room to leave, it assumes the session finishes at 15:00 (starting at 14:00 for one hour, or 13:00 for two). The free charge itself runs at whatever time you book, but for any other time the room left overnight may be too much or too little.
 
 ## Tests
 
