@@ -58,7 +58,7 @@ A battery that cannot be used (not answering, or RS485 control off) for 3 minute
 
 **Out of service (two batteries).** For maintenance, `scripts/battery_take_out.yaml` takes one battery out and `scripts/battery_return.yaml` brings it back (script ids `marstek_battery_take_out` and `marstek_battery_return`). While one is out, both roles are the other battery, so it covers the house, takes the solar, charges overnight to the one-battery target and runs the free-power window. `automations/out_of_service.yaml` stands the removed battery by and keeps it so. Only one can be out at a time, and it stays out through restarts. **This only stops Home Assistant using the battery. It does not isolate it: switch it off before working on it.**
 
-For a one-press failover, add a dashboard button that runs `script.marstek_battery_take_out` with `unit` set to the battery that `sensor.marstek_serving` names (`marstek_venus_modbus` or `garage_marstek_battery_b`), and another that runs `script.marstek_battery_return`.
+The dashboard below has a one-press **Failover** button, which takes out whichever battery is covering the house, and a **Return to service** button.
 
 Overnight, with two batteries, the primary charges to 100 % (aiming for 04:15) and stays in charge mode until 05:28 to balance. The secondary only takes what the coming day's solar will not fill, up to 50 % (`Marstek Secondary Night Target`). Each battery's Charge to SoC is set to its own target when its charge starts, so it stops there even if Home Assistant does not, and both go back to 100 % straight after the 05:28 stop. After a restart or a dropout, the start-up routine restarts the overnight charge in the cheap window (so each battery is back on its own target) and puts Charge to SoC back to 100 % outside it. Their charge setpoints together stay within 1600 W, with 1100 W at most on each. That limit is in the automation, not in the hardware. On **A only** the charge behaves as with one battery.
 
@@ -71,11 +71,12 @@ Add the second battery as another entry of the integration. The automations expe
 | `packages/` | Helpers and template sensors, as Home Assistant packages |
 | `automations/` | One automation per file |
 | `scripts/` | The start-up routine for each battery, the manual calibration charge, and taking a battery out of service and returning it |
+| `dashboards/` | A dashboard for the two-battery setup |
 | `tests/` | Python checks that run the templates without Home Assistant |
 
 ## Install
 
-1. Copy `packages/` into your config folder and add to `configuration.yaml`:
+1. Copy `packages/` into your config folder (with one battery, leave out `marstek_dashboard.yaml`) and add to `configuration.yaml`:
 
    ```yaml
    homeassistant:
@@ -94,6 +95,16 @@ Add the second battery as another entry of the integration. The automations expe
 5. Create the scripts in `scripts/`, with the IDs `marstek_battery_startup` and `marstek_manual_100_calibration_charge_start`, and with two batteries `marstek_battery_take_out` and `marstek_battery_return`. With one battery, delete the second action from `startup_limits` and skip `modbus_recovery_b`.
 6. Enable the safety automations first (`low_charge_warning`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, and `modbus_recovery_b`, `circuit_backstop`, `battery_unavailable`, `failover` and `out_of_service` if you have a second battery), then the rest.
 7. Run **Marstek Enable RS485 Control + Device Limits** once by hand (or restart again). Until it has run, RS485 control may be off and nothing will happen.
+
+## Dashboard (two batteries, optional)
+
+`dashboards/two_batteries.yaml` shows overall charge, each battery's charge and power, which one is primary, the Failover and Return to service buttons, diagnostics and limits on a tab per battery, and charts of power, energy and efficiency. Percentages count only the charge above the 12.00% each battery keeps back, so one full battery gauge reads 88 while Overall SoC reads 100 when both are full.
+
+1. From the Marketplace (called HACS before Home Assistant 2026.11), install [card-mod](https://github.com/thomasloven/lovelace-card-mod), [apexcharts-card](https://github.com/RomRider/apexcharts-card), [tabbed-card](https://github.com/kinghat/tabbed-card) and [Statistics Graph Chart Card](https://github.com/cataseven/Statistics-Graph-Chart-Card).
+2. Copy `packages/marstek_dashboard.yaml` with the other packages and restart. It assumes both batteries are present.
+3. Add a new dashboard, then **Edit**, three-dot menu, **Raw configuration editor**, and paste the file.
+
+It is a copy of mine with the parts that depend on my house left out: the battery prediction to 00:30 and the daily grid import chart. The efficiency charts need the Conversion Efficiency sensor of both batteries enabled.
 
 ## Change these for your home
 

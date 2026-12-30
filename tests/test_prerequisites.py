@@ -23,19 +23,20 @@ def slug(text):
 
 # <domain>.{{ unit }}_<name>, or ' ~ unit ~ ' in a template, stands for one entity on each battery.
 UNITS = ("marstek_venus_modbus", "garage_marstek_battery_b")
-TEMPLATED = re.compile(rf"\b({DOMAINS})\.(?:\{{\{{ [\w.]+ \}}\}}|' ~ [\w.]+ ~ ')_([a-z0-9_]+)")
+TEMPLATED = re.compile(rf"\b({DOMAINS})\.(?:\{{\{{ [\w.]+ \}}\}}|' ~ [\w.]+ ~ '|\$\{{u\}})_([a-z0-9_]+)")
 
 created, used = set(), set()
 for path in ROOT.glob("*/*.yaml"):
     text = path.read_text(encoding="utf-8")
-    used |= {m.group(0) for m in re.finditer(rf"\b(?:{DOMAINS})\.[a-z0-9_]+", text)
+    used |= {m.group(0) for m in re.finditer(rf"\b(?:{DOMAINS})\.[a-z0-9_]*[a-z0-9]\b", text)
              if m.group(0).split(".")[1] not in SERVICES}
     used |= {f"{domain}.{unit}_{name}" for domain, name in TEMPLATED.findall(text) for unit in UNITS}
     doc = yaml.load(text, Loader=Loader)
     if path.parent.name == "automations":
         created.add("automation." + slug(doc["alias"]))
     elif path.parent.name == "scripts":
-        created.add("script." + slug(doc["alias"]))
+        script_id = re.search(r"Script id: (\w+)", text)
+        created.add("script." + (script_id.group(1) if script_id else slug(doc["alias"])))
     else:
         for domain in ("input_boolean", "input_number", "input_datetime", "input_select", "input_text"):
             created |= {f"{domain}.{key}" for key in doc.get(domain, {})}

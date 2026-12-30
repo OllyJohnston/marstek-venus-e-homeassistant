@@ -1,0 +1,92 @@
+# Sensors and one helper used only by dashboards/two_batteries.yaml.
+# Stored energy and SoC count only the charge above the 12.00% each battery keeps back.
+input_select:
+  graph_time_span:
+    name: Graph Time Span
+    options:
+    - 3h
+    - 12h
+    - 24h
+template:
+- sensor:
+  - name: Marstek Total AC Power
+    unique_id: marstek_total_ac_power
+    device_class: power
+    unit_of_measurement: W
+    state_class: measurement
+    state: '{{ ((0 if is_state(''input_select.marstek_out_of_service'', ''Battery A'') else (states(''sensor.marstek_venus_modbus_ac_power'')
+      | float)) + (0 if is_state(''input_select.marstek_out_of_service'', ''Battery B'') else (states(''sensor.garage_marstek_battery_b_ac_power'')
+      | float))) | round(0) }}'
+    availability: '{{ (is_state(''input_select.marstek_out_of_service'', ''Battery A'') or has_value(''sensor.marstek_venus_modbus_ac_power''))
+      and (is_state(''input_select.marstek_out_of_service'', ''Battery B'') or has_value(''sensor.garage_marstek_battery_b_ac_power''))
+      }}'
+  - name: Marstek Total Stored Energy
+    unique_id: marstek_total_stored_energy
+    device_class: energy_storage
+    unit_of_measurement: kWh
+    state_class: measurement
+    state: '{{ ((0 if is_state(''input_select.marstek_out_of_service'', ''Battery A'') else (([states(''sensor.marstek_venus_modbus_battery_soc'')
+      | float - 12.00, 0] | max) / 100 * states(''sensor.marstek_venus_modbus_battery_total_energy'') | float)) + (0 if is_state(''input_select.marstek_out_of_service'',
+      ''Battery B'') else (([states(''sensor.garage_marstek_battery_b_battery_soc'') | float - 12.00, 0] | max) / 100 * states(''sensor.garage_marstek_battery_b_battery_total_energy'')
+      | float))) | round(2) }}'
+    availability: '{{ (is_state(''input_select.marstek_out_of_service'', ''Battery A'') or has_value(''sensor.marstek_venus_modbus_battery_soc''))
+      and (is_state(''input_select.marstek_out_of_service'', ''Battery B'') or has_value(''sensor.garage_marstek_battery_b_battery_soc''))
+      and (is_state(''input_select.marstek_out_of_service'', ''Battery A'') or has_value(''sensor.marstek_venus_modbus_battery_total_energy''))
+      and (is_state(''input_select.marstek_out_of_service'', ''Battery B'') or has_value(''sensor.garage_marstek_battery_b_battery_total_energy''))
+      }}'
+  - name: Marstek Total Daily Charging Energy
+    unique_id: marstek_total_daily_charging_energy
+    device_class: energy
+    unit_of_measurement: kWh
+    state_class: total_increasing
+    state: '{{ (states(''sensor.marstek_venus_modbus_daily_charging_energy'') | float + states(''sensor.garage_marstek_battery_b_daily_charging_energy'')
+      | float) | round(2) }}'
+    availability: '{{ has_value(''sensor.marstek_venus_modbus_daily_charging_energy'') and has_value(''sensor.garage_marstek_battery_b_daily_charging_energy'')
+      }}'
+  - name: Marstek Total Daily Discharging Energy
+    unique_id: marstek_total_daily_discharging_energy
+    device_class: energy
+    unit_of_measurement: kWh
+    state_class: total_increasing
+    state: '{{ (states(''sensor.marstek_venus_modbus_daily_discharging_energy'') | float + states(''sensor.garage_marstek_battery_b_daily_discharging_energy'')
+      | float) | round(2) }}'
+    availability: '{{ has_value(''sensor.marstek_venus_modbus_daily_discharging_energy'') and has_value(''sensor.garage_marstek_battery_b_daily_discharging_energy'')
+      }}'
+  - name: Marstek Total Battery SoC
+    unique_id: marstek_total_battery_soc
+    device_class: battery
+    unit_of_measurement: '%'
+    state_class: measurement
+    state: '{{ (((0 if is_state(''input_select.marstek_out_of_service'', ''Battery A'') else ([states(''sensor.marstek_venus_modbus_battery_soc'')
+      | float - 12.00, 0] | max)) + (0 if is_state(''input_select.marstek_out_of_service'', ''Battery B'') else ([states(''sensor.garage_marstek_battery_b_battery_soc'')
+      | float - 12.00, 0] | max))) / 2 / (100 - 12.00) * 100) | round(1) }}'
+    availability: '{{ (is_state(''input_select.marstek_out_of_service'', ''Battery A'') or has_value(''sensor.marstek_venus_modbus_battery_soc''))
+      and (is_state(''input_select.marstek_out_of_service'', ''Battery B'') or has_value(''sensor.garage_marstek_battery_b_battery_soc''))
+      }}'
+  - name: Marstek Battery A Usable SoC
+    unique_id: marstek_battery_a_usable_soc
+    device_class: battery
+    unit_of_measurement: '%'
+    state_class: measurement
+    state: '{{ ([states(''sensor.marstek_venus_modbus_battery_soc'') | float - 12.00, 0] | max) | round(1) }}'
+    availability: '{{ has_value(''sensor.marstek_venus_modbus_battery_soc'') }}'
+  - name: Marstek Battery B Usable SoC
+    unique_id: marstek_battery_b_usable_soc
+    device_class: battery
+    unit_of_measurement: '%'
+    state_class: measurement
+    state: '{{ ([states(''sensor.garage_marstek_battery_b_battery_soc'') | float - 12.00, 0] | max) | round(1) }}'
+    availability: '{{ has_value(''sensor.garage_marstek_battery_b_battery_soc'') }}'
+  - name: Marstek Venus 3.0 Inverter Efficiency
+    unique_id: marstek_venus_3_0_inverter_efficiency
+    unit_of_measurement: '%'
+    state_class: measurement
+    state: |-
+      {% set ac = states('sensor.marstek_venus_modbus_ac_power') | float(0) | abs %}
+      {% set raw_dc = states('sensor.marstek_venus_modbus_battery_power') | float(0) %}
+      {% set dc = raw_dc | abs %}
+      {% if dc > 40 and ac > 40 %}
+        {{ [((ac / dc if raw_dc < 0 else dc / ac) * 100) | round(1), 100.0] | min }}
+      {% else %}
+        0.0
+      {% endif %}

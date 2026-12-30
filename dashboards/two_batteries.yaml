@@ -1,0 +1,985 @@
+# Two-battery dashboard. Needs packages/marstek_dashboard.yaml and four custom cards (see README).
+# Paste into a new dashboard: Edit, three-dot menu, Raw configuration editor.
+views:
+- title: Home
+  path: status
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    cards:
+    - type: heading
+      heading: Marstek Venus 3.0 Status
+      heading_style: title
+      icon: mdi:battery-high
+    - type: markdown
+      content: |-
+        {%- set p = states('sensor.marstek_primary') -%}
+        **Primary today: {{ 'Battery A' if p == 'marstek_venus_modbus' else 'Battery B' if p == 'garage_marstek_battery_b' else 'not known' }}** · picker: {{ states('input_select.marstek_primary_override') }}{%- set s = states('sensor.marstek_serving') -%}{%- if p in ('marstek_venus_modbus', 'garage_marstek_battery_b') and s in ('marstek_venus_modbus', 'garage_marstek_battery_b') and s != p -%}{%- set was = 'A' if p == 'marstek_venus_modbus' else 'B' -%}{{ ' · ' }}**Battery {{ 'B' if was == 'A' else 'A' }} is covering ({{ was }} is {{ 'unavailable' if is_state('binary_sensor.marstek_battery_' ~ was | lower ~ '_usable', 'off') else 'empty' }})**{%- endif -%}{%- set o = states('input_select.marstek_out_of_service') -%}{%- if o in ['Battery A', 'Battery B'] -%}{%- set u = 'marstek_venus_modbus' if o == 'Battery A' else 'garage_marstek_battery_b' -%}{%- set c = 'sensor.marstek_battery_' ~ o[-1] | lower -%}{%- set readable = has_value('select.' ~ u ~ '_force_mode') -%}{%- set running = states(c ~ '_charge_claim') | float(0) > 0 or states(c ~ '_discharge_claim') | float(0) > 0 -%}{%- if readable and states('select.' ~ u ~ '_force_mode') | lower == 'standby' and states('sensor.' ~ u ~ '_ac_power') | float(1000) | abs < 30 or not readable and not running -%}{%- set says = o ~ ' is out of service · ' ~ ('B' if o == 'Battery A' else 'A') ~ ' is covering' -%}{%- elif readable -%}{%- set says = 'Stopping ' ~ o ~ '…' -%}{%- else -%}{%- set says = o ~ ' is not answering and was last seen running: check it is switched off' -%}{%- endif -%}{{ ' · ' }}**{{ says }}**{%- endif -%}
+      text_only: true
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: input_select.marstek_out_of_service
+        state: Neither
+      - condition: state
+        entity: sensor.marstek_serving
+        state: marstek_venus_modbus
+      card:
+        type: button
+        name: Failover
+        icon: mdi:wrench
+        icon_height: 20px
+        grid_options:
+          columns: 12
+          rows: 1
+        card_mod:
+          style: 'ha-card { width: 50%; margin: 0 auto; }'
+        show_state: false
+        tap_action:
+          action: perform-action
+          perform_action: script.marstek_battery_take_out
+          confirmation:
+            text: 'Battery A is live. Put it on standby and Battery B takes over? This only stops Home Assistant using it:
+              switch it off before working on it.'
+          data:
+            unit: marstek_venus_modbus
+      grid_options:
+        columns: 12
+        rows: 1
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: input_select.marstek_out_of_service
+        state: Neither
+      - condition: state
+        entity: sensor.marstek_serving
+        state: garage_marstek_battery_b
+      card:
+        type: button
+        name: Failover
+        icon: mdi:wrench
+        icon_height: 20px
+        grid_options:
+          columns: 12
+          rows: 1
+        card_mod:
+          style: 'ha-card { width: 50%; margin: 0 auto; }'
+        show_state: false
+        tap_action:
+          action: perform-action
+          perform_action: script.marstek_battery_take_out
+          confirmation:
+            text: 'Battery B is live. Put it on standby and Battery A takes over? This only stops Home Assistant using it:
+              switch it off before working on it.'
+          data:
+            unit: garage_marstek_battery_b
+      grid_options:
+        columns: 12
+        rows: 1
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: input_select.marstek_out_of_service
+        state_not: Neither
+      card:
+        type: button
+        name: Return to service
+        icon: mdi:wrench
+        icon_height: 20px
+        grid_options:
+          columns: 12
+          rows: 1
+        card_mod:
+          style: 'ha-card { width: 50%; margin: 0 auto; }'
+        show_state: false
+        tap_action:
+          action: perform-action
+          perform_action: script.marstek_battery_return
+          confirmation:
+            text: Return the battery to service? Switch it on and wait a minute first.
+      grid_options:
+        columns: 12
+        rows: 1
+    - type: gauge
+      entity: sensor.marstek_total_battery_soc
+      name: Overall SoC
+      min: 0
+      max: 100
+      needle: true
+      severity:
+        green: 50
+        yellow: 20
+        red: 0
+    - type: horizontal-stack
+      cards:
+      - type: gauge
+        entity: sensor.marstek_battery_a_usable_soc
+        name: Battery A SoC
+        min: 0
+        max: 100
+        needle: true
+        severity:
+          green: 50
+          yellow: 20
+          red: 0
+      - type: gauge
+        entity: sensor.marstek_venus_modbus_ac_power
+        name: Battery A AC Flow
+        min: -1100
+        max: 600
+        needle: true
+        segments:
+        - from: -1100
+          color: '#2ecc71'
+        - from: -50
+          color: '#ffb300'
+        - from: 50
+          color: '#e74c3c'
+    - type: horizontal-stack
+      cards:
+      - type: gauge
+        entity: sensor.marstek_battery_b_usable_soc
+        name: Battery B SoC
+        min: 0
+        max: 100
+        needle: true
+        severity:
+          green: 50
+          yellow: 20
+          red: 0
+      - type: gauge
+        entity: sensor.garage_marstek_battery_b_ac_power
+        name: Battery B AC Flow
+        min: -1100
+        max: 600
+        needle: true
+        segments:
+        - from: -1100
+          color: '#2ecc71'
+        - from: -50
+          color: '#ffb300'
+        - from: 50
+          color: '#e74c3c'
+    - type: custom:tabbed-card
+      styles:
+        --mdc-tab-text-label-color-default: color-mix(in srgb, var(--primary-text-color) 75%, transparent)
+        --mdc-tab-color-default: color-mix(in srgb, var(--primary-text-color) 75%, transparent)
+      tabs:
+      - attributes:
+          label: Battery A
+        card:
+          type: entities
+          title: Energy & Diagnostics
+          show_header_toggle: false
+          entities:
+          - entity: sensor.marstek_venus_modbus_inverter_state
+            name: Inverter State
+          - entity: sensor.marstek_venus_modbus_battery_power
+            name: DC Battery Power
+          - entity: sensor.marstek_venus_modbus_daily_charging_energy
+            name: Daily Charge Total
+          - entity: sensor.marstek_venus_modbus_daily_discharging_energy
+            name: Daily Discharge Total
+          - entity: sensor.marstek_venus_modbus_battery_total_energy
+            name: Pack Capacity
+          - type: divider
+          - entity: sensor.marstek_venus_modbus_battery_voltage
+            name: Pack Voltage
+          - entity: sensor.marstek_venus_modbus_battery_current
+            name: Pack Current
+          - entity: sensor.marstek_venus_modbus_internal_temperature
+            name: Inverter Temp
+          - entity: sensor.marstek_venus_modbus_min_cell_temperature
+            name: Min Cell Temp
+          - entity: sensor.marstek_venus_modbus_max_cell_temperature
+            name: Max Cell Temp
+      - attributes:
+          label: Battery B
+        card:
+          type: entities
+          title: Energy & Diagnostics
+          show_header_toggle: false
+          entities:
+          - entity: sensor.garage_marstek_battery_b_inverter_state
+            name: Inverter State
+          - entity: sensor.garage_marstek_battery_b_battery_power
+            name: DC Battery Power
+          - entity: sensor.garage_marstek_battery_b_daily_charging_energy
+            name: Daily Charge Total
+          - entity: sensor.garage_marstek_battery_b_daily_discharging_energy
+            name: Daily Discharge Total
+          - entity: sensor.garage_marstek_battery_b_battery_total_energy
+            name: Pack Capacity
+          - type: divider
+          - entity: sensor.garage_marstek_battery_b_battery_voltage
+            name: Pack Voltage
+          - entity: sensor.garage_marstek_battery_b_battery_current
+            name: Pack Current
+          - entity: sensor.garage_marstek_battery_b_internal_temperature
+            name: Inverter Temp
+          - entity: sensor.garage_marstek_battery_b_min_cell_temperature
+            name: Min Cell Temp
+          - entity: sensor.garage_marstek_battery_b_max_cell_temperature
+            name: Max Cell Temp
+    - type: custom:tabbed-card
+      styles:
+        --mdc-tab-text-label-color-default: color-mix(in srgb, var(--primary-text-color) 75%, transparent)
+        --mdc-tab-color-default: color-mix(in srgb, var(--primary-text-color) 75%, transparent)
+      tabs:
+      - attributes:
+          label: Battery A
+        card:
+          type: entities
+          title: Control Loop & Limits
+          show_header_toggle: false
+          entities:
+          - entity: switch.marstek_venus_modbus_rs485_control_mode
+            name: RS485 Control Mode
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - entity: select.marstek_venus_modbus_force_mode
+            name: Active Mode
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - type: divider
+          - entity: number.marstek_venus_modbus_max_charge_power
+            name: Hardware Max Charge
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - entity: sensor.marstek_charge_limit
+            name: Temperature Charge Cap
+            icon: mdi:thermometer-alert
+          - entity: number.marstek_venus_modbus_max_discharge_power
+            name: Hardware Max Discharge
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - entity: number.marstek_venus_modbus_charge_to_soc
+            name: Target Reserve SoC
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+      - attributes:
+          label: Battery B
+        card:
+          type: entities
+          title: Control Loop & Limits
+          show_header_toggle: false
+          entities:
+          - entity: switch.garage_marstek_battery_b_rs485_control_mode
+            name: RS485 Control Mode
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - entity: select.garage_marstek_battery_b_force_mode
+            name: Active Mode
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - type: divider
+          - entity: number.garage_marstek_battery_b_max_charge_power
+            name: Hardware Max Charge
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - entity: sensor.garage_marstek_battery_b_charge_limit
+            name: Temperature Charge Cap
+            icon: mdi:thermometer-alert
+          - entity: number.garage_marstek_battery_b_max_discharge_power
+            name: Hardware Max Discharge
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+          - entity: number.garage_marstek_battery_b_charge_to_soc
+            name: Target Reserve SoC
+            type: simple-entity
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+    - type: entities
+      title: Shared settings
+      show_header_toggle: false
+      entities:
+      - entity: input_number.marstek_discharging_charging_power
+        name: Commanded Net Target
+        type: simple-entity
+        tap_action:
+          action: none
+        hold_action:
+          action: none
+    - type: heading
+      heading: Forecast & calibration
+      heading_style: subtitle
+      icon: mdi:weather-sunny
+    - type: tile
+      entity: sensor.adjusted_today_solar
+      name: Solar today
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: sensor.adjusted_tomorrow_solar
+      name: Solar tomorrow
+      grid_options:
+        columns: 6
+    - type: tile
+      entity: input_boolean.marstek_battery_calibration_active
+      name: Calibration
+  - type: grid
+    cards:
+    - type: heading
+      heading: Grid vs Charge
+      heading_style: title
+      icon: mdi:transmission-tower
+    - type: custom:statistics-graph-chart-card
+      card_header: Grid vs Battery Power
+      show_interval_picker: true
+      interval_options:
+      - 1H
+      - 2H
+      - 4H
+      - 8H
+      - 12H
+      - 24H
+      hours_to_show: 1
+      data_source: history
+      points_per_hour: 60
+      update_interval: 10
+      show_y_axis: true
+      show_y2_axis: false
+      lower_bound: -1000
+      upper_bound: 1000
+      y_axis_ticks: 5
+      y_axis_decimals: 0
+      show_grid: true
+      x_grid_style: dashed
+      y_grid_style: dashed
+      y_grid_width: 1
+      y_grid_opacity: 0.25
+      x_grid_opacity: 0.25
+      annotations:
+      - type: threshold
+        value: 0
+        color: rgba(255, 255, 255, 0.4)
+        stroke_dash_array: 2
+      entities:
+      - entity: sensor.marstek_total_ac_power
+        name: Battery AC Flow
+        graph_type: bar
+        color: '#ffb300'
+        y_axis: primary
+        lower_bound: -1000
+        upper_bound: 1000
+      - entity: sensor.marstek_grid_w
+        name: Net Grid Power
+        graph_type: line
+        color: '#2196f3'
+        show_fill: true
+        fill_opacity: 0.3
+        y_axis: primary
+        lower_bound: -1000
+        upper_bound: 1000
+      height: auto
+      grid_options:
+        columns: full
+        rows: auto
+    - type: custom:apexcharts-card
+      header:
+        show: true
+        title: Daily Throughput (Last 7 Days)
+        show_states: true
+        colorize_states: true
+      graph_span: 7d
+      span:
+        end: day
+      apex_config:
+        chart:
+          type: bar
+        plotOptions:
+          bar:
+            borderRadius: 4
+            columnWidth: 65%
+        yaxis:
+          title:
+            text: Energy (kWh)
+        xaxis:
+          title:
+            text: Date
+      series:
+      - entity: sensor.marstek_venus_modbus_daily_charging_energy
+        name: Charged
+        type: column
+        color: '#ffb300'
+        show:
+          in_header: true
+        data_generator: |
+          const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+          const ids = ['daily_charging_energy', 'daily_discharging_energy'].flatMap((n) => units.map((u) => `sensor.${u}_${n}`));
+          const from = start.getTime();
+          let feed = window.marstekV3DailyFeed;
+          if (!feed || feed.from !== from) feed = window.marstekV3DailyFeed = { from, at: 0, rows: {}, busy: null };
+          if (!feed.busy && Date.now() - feed.at > 60000) {
+            const asked = Date.now();
+            feed.busy = hass.callWS({ type: 'recorder/statistics_during_period', start_time: new Date(from - 1).toISOString(), end_time: end.toISOString(), statistic_ids: ids, period: 'day', types: ['change'] })
+              .then((reply) => { feed.rows = reply; feed.at = asked; })
+              .finally(() => { feed.busy = null; });
+          }
+          if (feed.busy) await feed.busy;
+          const id = entity.entity_id;
+          const both = id.includes(units[0]) ? [id, id.replace(units[0], units[1])] : [id];
+          const total = new Map();
+          both.forEach((i) => (feed.rows[i] || []).forEach((r) => total.set(r.start, (total.get(r.start) || 0) + r.change)));
+          return [...total].sort((x, y) => x[0] - y[0]).map(([t, v]) => [t + 43200000, v]);
+      - entity: sensor.marstek_venus_modbus_daily_discharging_energy
+        name: Discharged
+        type: column
+        color: '#2ecc71'
+        show:
+          in_header: true
+        data_generator: |
+          const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+          const ids = ['daily_charging_energy', 'daily_discharging_energy'].flatMap((n) => units.map((u) => `sensor.${u}_${n}`));
+          const from = start.getTime();
+          let feed = window.marstekV3DailyFeed;
+          if (!feed || feed.from !== from) feed = window.marstekV3DailyFeed = { from, at: 0, rows: {}, busy: null };
+          if (!feed.busy && Date.now() - feed.at > 60000) {
+            const asked = Date.now();
+            feed.busy = hass.callWS({ type: 'recorder/statistics_during_period', start_time: new Date(from - 1).toISOString(), end_time: end.toISOString(), statistic_ids: ids, period: 'day', types: ['change'] })
+              .then((reply) => { feed.rows = reply; feed.at = asked; })
+              .finally(() => { feed.busy = null; });
+          }
+          if (feed.busy) await feed.busy;
+          const id = entity.entity_id;
+          const both = id.includes(units[0]) ? [id, id.replace(units[0], units[1])] : [id];
+          const total = new Map();
+          both.forEach((i) => (feed.rows[i] || []).forEach((r) => total.set(r.start, (total.get(r.start) || 0) + r.change)));
+          return [...total].sort((x, y) => x[0] - y[0]).map(([t, v]) => [t + 43200000, v]);
+      update_interval: 1min
+  - type: grid
+    cards:
+    - type: heading
+      heading: Energy & Flow
+      heading_style: title
+      icon: mdi:chart-timeline-variant
+    - type: custom:statistics-graph-chart-card
+      card_header: Energy & Power Flow
+      show_interval_picker: true
+      interval_options:
+      - 3H
+      - 12H
+      - 24H
+      default_interval: 3H
+      hours_to_show: 3
+      data_source: history
+      points_per_hour: 60
+      auto_scale_points: true
+      auto_scale_rules:
+      - up_to_hours: 3
+        points_per_hour: 60
+      - up_to_hours: 24
+        points_per_hour: 12
+      update_interval: 60
+      show_y_axis: true
+      show_y2_axis: true
+      y_axis_ticks: 5
+      show_grid: true
+      x_grid_style: dashed
+      y_grid_style: dashed
+      y_grid_opacity: 0.25
+      x_grid_opacity: 0.25
+      entities:
+      - entity: sensor.marstek_total_stored_energy
+        name: Stored Energy
+        graph_type: line
+        color: '#9b59b6'
+        show_fill: true
+        fill_opacity: 0.25
+        y_axis: primary
+        aggregate_func: last
+        lower_bound: 0
+      - entity: sensor.marstek_total_daily_charging_energy
+        name: Daily Charged
+        graph_type: line
+        color: '#ffb300'
+        show_fill: false
+        y_axis: primary
+        aggregate_func: last
+      - entity: sensor.marstek_total_daily_discharging_energy
+        name: Daily Discharged
+        graph_type: line
+        color: '#2ecc71'
+        show_fill: false
+        y_axis: primary
+        aggregate_func: last
+      - entity: sensor.marstek_total_ac_power
+        name: AC Power Flow
+        graph_type: line
+        color: '#3498db'
+        show_fill: false
+        y_axis: secondary
+        lower_bound: -1000
+        upper_bound: 1000
+    - type: vertical-stack
+      cards:
+      - type: entities
+        show_header_toggle: false
+        entities:
+        - entity: input_select.graph_time_span
+          name: History Time Window
+      - type: conditional
+        conditions:
+        - condition: state
+          entity: input_select.graph_time_span
+          state: 3h
+        card:
+          type: custom:apexcharts-card
+          header:
+            show: true
+            title: Discharge Efficiency vs Power (3h)
+            show_states: true
+          graph_span: 3h
+          all_series_config:
+            extend_to: now
+          yaxis:
+          - id: eff
+            min: 0
+            max: 100
+            decimals: 1
+            apex_config:
+              tickAmount: 4
+              title:
+                text: Efficiency %
+          - id: pwr
+            opposite: true
+            min: 0
+            max: 1200
+            decimals: 0
+            apex_config:
+              tickAmount: 4
+              title:
+                text: AC Watts
+          series:
+          - entity: sensor.marstek_venus_3_0_inverter_efficiency
+            yaxis_id: eff
+            name: Efficiency
+            type: line
+            color: '#00e396'
+            stroke_width: 1
+            curve: straight
+            group_by:
+              func: avg
+              duration: 1m
+              fill: 'null'
+            show:
+              in_header: true
+              legend_value: false
+            data_generator: |
+              const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+              const power = units.map((u) => `sensor.${u}_ac_power`), efficiency = units.map((u) => `sensor.${u}_conversion_efficiency`);
+              const ids = [...power, ...efficiency];
+              const span = Math.round((end.getTime() - start.getTime()) / 3600000);
+              const bucket = { 3: 60000, 12: 300000, 24: 600000 }[span];
+              const from = start.getTime() - 2 * bucket;
+              let feed = window.marstekV3EfficiencyFeed;
+              if (!feed || feed.span !== span || feed.next < from) feed = window.marstekV3EfficiencyFeed = { span, next: from, at: 0, rows: {}, busy: null };
+              if (!feed.busy && Date.now() - feed.at > 5000) {
+                const since = feed.next, asked = Date.now();
+                feed.busy = hass.callWS({ type: 'history/history_during_period', start_time: new Date(since).toISOString(), end_time: new Date(asked + 60000).toISOString(), entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false, include_start_time_state: feed.at === 0 })
+                  .then((reply) => {
+                    ids.forEach((id) => {
+                      const fresh = (reply[id] || []).map((r) => [Math.round(r.lu * 1000), r.s]);
+                      const all = (feed.rows[id] || []).filter((r) => r[0] < since).concat(fresh.filter((r) => r[0] >= since));
+                      feed.rows[id] = all.filter((r, i) => r[0] >= from || !all[i + 1] || all[i + 1][0] >= from);
+                    });
+                    feed.at = asked;
+                    feed.next = asked - 60000;
+                  })
+                  .finally(() => { feed.busy = null; });
+              }
+              if (feed.busy) await feed.busy;
+              const num = (s) => { const x = parseFloat(s); return Number.isFinite(x) ? x : 0; };
+              const value = (now) => {
+                const out = power.map((id) => Math.max(0, num(now[id])));
+                let watts = 0, sum = 0;
+                out.forEach((w, i) => {
+                  const e = num(now[efficiency[i]]);
+                  if (w > 0 && e > 10 && e <= 100) { watts += w; sum += w * e; }
+                });
+                return watts ? Math.round((sum / watts) * 10) / 10 : null;
+              };
+              const changes = ids.flatMap((id) => (feed.rows[id] || []).map((r) => [r[0], id, r[1]])).sort((x, y) => x[0] - y[0]);
+              const held = {}, points = new Map();
+              changes.forEach(([t, id, s]) => { held[id] = s; points.set(t, value(held)); });
+              const last = end.getTime() - bucket;
+              const live = value(Object.fromEntries(ids.map((id) => [id, hass.states?.[id]?.state])));
+              return [...[...points].filter((p) => p[0] < last), [end.getTime() - 2, live], [end.getTime() - 1, live]];
+          - entity: sensor.marstek_venus_modbus_ac_power
+            yaxis_id: pwr
+            name: AC Output
+            type: area
+            color: '#feb019'
+            opacity: 0.25
+            stroke_width: 1
+            curve: straight
+            group_by:
+              func: avg
+              duration: 1m
+              fill: zero
+            show:
+              in_header: true
+              legend_value: false
+            data_generator: |
+              const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+              const power = units.map((u) => `sensor.${u}_ac_power`), efficiency = units.map((u) => `sensor.${u}_conversion_efficiency`);
+              const ids = [...power, ...efficiency];
+              const span = Math.round((end.getTime() - start.getTime()) / 3600000);
+              const bucket = { 3: 60000, 12: 300000, 24: 600000 }[span];
+              const from = start.getTime() - 2 * bucket;
+              let feed = window.marstekV3EfficiencyFeed;
+              if (!feed || feed.span !== span || feed.next < from) feed = window.marstekV3EfficiencyFeed = { span, next: from, at: 0, rows: {}, busy: null };
+              if (!feed.busy && Date.now() - feed.at > 5000) {
+                const since = feed.next, asked = Date.now();
+                feed.busy = hass.callWS({ type: 'history/history_during_period', start_time: new Date(since).toISOString(), end_time: new Date(asked + 60000).toISOString(), entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false, include_start_time_state: feed.at === 0 })
+                  .then((reply) => {
+                    ids.forEach((id) => {
+                      const fresh = (reply[id] || []).map((r) => [Math.round(r.lu * 1000), r.s]);
+                      const all = (feed.rows[id] || []).filter((r) => r[0] < since).concat(fresh.filter((r) => r[0] >= since));
+                      feed.rows[id] = all.filter((r, i) => r[0] >= from || !all[i + 1] || all[i + 1][0] >= from);
+                    });
+                    feed.at = asked;
+                    feed.next = asked - 60000;
+                  })
+                  .finally(() => { feed.busy = null; });
+              }
+              if (feed.busy) await feed.busy;
+              const num = (s) => { const x = parseFloat(s); return Number.isFinite(x) ? x : 0; };
+              const value = (now) => {
+                const out = power.map((id) => Math.max(0, num(now[id])));
+                return out[0] + out[1];
+              };
+              const changes = ids.flatMap((id) => (feed.rows[id] || []).map((r) => [r[0], id, r[1]])).sort((x, y) => x[0] - y[0]);
+              const held = {}, points = new Map();
+              changes.forEach(([t, id, s]) => { held[id] = s; points.set(t, value(held)); });
+              const last = end.getTime() - bucket;
+              const live = value(Object.fromEntries(ids.map((id) => [id, hass.states?.[id]?.state])));
+              return [...[...points].filter((p) => p[0] < last), [end.getTime() - 2, live], [end.getTime() - 1, live]];
+          apex_config:
+            annotations:
+              yaxis:
+              - y: 75
+                yAxisIndex: 0
+                borderColor: '#ff4560'
+                strokeDashArray: 4
+          update_interval: 10s
+      - type: conditional
+        conditions:
+        - condition: state
+          entity: input_select.graph_time_span
+          state: 12h
+        card:
+          type: custom:apexcharts-card
+          header:
+            show: true
+            title: Discharge Efficiency vs Power (12h)
+            show_states: true
+          graph_span: 12h
+          all_series_config:
+            extend_to: now
+          yaxis:
+          - id: eff
+            min: 0
+            max: 100
+            decimals: 1
+            apex_config:
+              tickAmount: 4
+              title:
+                text: Efficiency %
+          - id: pwr
+            opposite: true
+            min: 0
+            max: 1200
+            decimals: 0
+            apex_config:
+              tickAmount: 4
+              title:
+                text: AC Watts
+          series:
+          - entity: sensor.marstek_venus_3_0_inverter_efficiency
+            yaxis_id: eff
+            name: Efficiency
+            type: line
+            color: '#00e396'
+            stroke_width: 1
+            curve: straight
+            group_by:
+              func: avg
+              duration: 5m
+              fill: 'null'
+            show:
+              in_header: true
+              legend_value: false
+            data_generator: |
+              const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+              const power = units.map((u) => `sensor.${u}_ac_power`), efficiency = units.map((u) => `sensor.${u}_conversion_efficiency`);
+              const ids = [...power, ...efficiency];
+              const span = Math.round((end.getTime() - start.getTime()) / 3600000);
+              const bucket = { 3: 60000, 12: 300000, 24: 600000 }[span];
+              const from = start.getTime() - 2 * bucket;
+              let feed = window.marstekV3EfficiencyFeed;
+              if (!feed || feed.span !== span || feed.next < from) feed = window.marstekV3EfficiencyFeed = { span, next: from, at: 0, rows: {}, busy: null };
+              if (!feed.busy && Date.now() - feed.at > 5000) {
+                const since = feed.next, asked = Date.now();
+                feed.busy = hass.callWS({ type: 'history/history_during_period', start_time: new Date(since).toISOString(), end_time: new Date(asked + 60000).toISOString(), entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false, include_start_time_state: feed.at === 0 })
+                  .then((reply) => {
+                    ids.forEach((id) => {
+                      const fresh = (reply[id] || []).map((r) => [Math.round(r.lu * 1000), r.s]);
+                      const all = (feed.rows[id] || []).filter((r) => r[0] < since).concat(fresh.filter((r) => r[0] >= since));
+                      feed.rows[id] = all.filter((r, i) => r[0] >= from || !all[i + 1] || all[i + 1][0] >= from);
+                    });
+                    feed.at = asked;
+                    feed.next = asked - 60000;
+                  })
+                  .finally(() => { feed.busy = null; });
+              }
+              if (feed.busy) await feed.busy;
+              const num = (s) => { const x = parseFloat(s); return Number.isFinite(x) ? x : 0; };
+              const value = (now) => {
+                const out = power.map((id) => Math.max(0, num(now[id])));
+                let watts = 0, sum = 0;
+                out.forEach((w, i) => {
+                  const e = num(now[efficiency[i]]);
+                  if (w > 0 && e > 10 && e <= 100) { watts += w; sum += w * e; }
+                });
+                return watts ? Math.round((sum / watts) * 10) / 10 : null;
+              };
+              const changes = ids.flatMap((id) => (feed.rows[id] || []).map((r) => [r[0], id, r[1]])).sort((x, y) => x[0] - y[0]);
+              const held = {}, points = new Map();
+              changes.forEach(([t, id, s]) => { held[id] = s; points.set(t, value(held)); });
+              const last = end.getTime() - bucket;
+              const live = value(Object.fromEntries(ids.map((id) => [id, hass.states?.[id]?.state])));
+              return [...[...points].filter((p) => p[0] < last), [end.getTime() - 2, live], [end.getTime() - 1, live]];
+          - entity: sensor.marstek_venus_modbus_ac_power
+            yaxis_id: pwr
+            name: AC Output
+            type: area
+            color: '#feb019'
+            opacity: 0.25
+            stroke_width: 1
+            curve: straight
+            group_by:
+              func: avg
+              duration: 5m
+              fill: zero
+            show:
+              in_header: true
+              legend_value: false
+            data_generator: |
+              const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+              const power = units.map((u) => `sensor.${u}_ac_power`), efficiency = units.map((u) => `sensor.${u}_conversion_efficiency`);
+              const ids = [...power, ...efficiency];
+              const span = Math.round((end.getTime() - start.getTime()) / 3600000);
+              const bucket = { 3: 60000, 12: 300000, 24: 600000 }[span];
+              const from = start.getTime() - 2 * bucket;
+              let feed = window.marstekV3EfficiencyFeed;
+              if (!feed || feed.span !== span || feed.next < from) feed = window.marstekV3EfficiencyFeed = { span, next: from, at: 0, rows: {}, busy: null };
+              if (!feed.busy && Date.now() - feed.at > 5000) {
+                const since = feed.next, asked = Date.now();
+                feed.busy = hass.callWS({ type: 'history/history_during_period', start_time: new Date(since).toISOString(), end_time: new Date(asked + 60000).toISOString(), entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false, include_start_time_state: feed.at === 0 })
+                  .then((reply) => {
+                    ids.forEach((id) => {
+                      const fresh = (reply[id] || []).map((r) => [Math.round(r.lu * 1000), r.s]);
+                      const all = (feed.rows[id] || []).filter((r) => r[0] < since).concat(fresh.filter((r) => r[0] >= since));
+                      feed.rows[id] = all.filter((r, i) => r[0] >= from || !all[i + 1] || all[i + 1][0] >= from);
+                    });
+                    feed.at = asked;
+                    feed.next = asked - 60000;
+                  })
+                  .finally(() => { feed.busy = null; });
+              }
+              if (feed.busy) await feed.busy;
+              const num = (s) => { const x = parseFloat(s); return Number.isFinite(x) ? x : 0; };
+              const value = (now) => {
+                const out = power.map((id) => Math.max(0, num(now[id])));
+                return out[0] + out[1];
+              };
+              const changes = ids.flatMap((id) => (feed.rows[id] || []).map((r) => [r[0], id, r[1]])).sort((x, y) => x[0] - y[0]);
+              const held = {}, points = new Map();
+              changes.forEach(([t, id, s]) => { held[id] = s; points.set(t, value(held)); });
+              const last = end.getTime() - bucket;
+              const live = value(Object.fromEntries(ids.map((id) => [id, hass.states?.[id]?.state])));
+              return [...[...points].filter((p) => p[0] < last), [end.getTime() - 2, live], [end.getTime() - 1, live]];
+          apex_config:
+            annotations:
+              yaxis:
+              - y: 75
+                yAxisIndex: 0
+                borderColor: '#ff4560'
+                strokeDashArray: 4
+          update_interval: 10s
+      - type: conditional
+        conditions:
+        - condition: state
+          entity: input_select.graph_time_span
+          state: 24h
+        card:
+          type: custom:apexcharts-card
+          header:
+            show: true
+            title: Discharge Efficiency vs Power (24h)
+            show_states: true
+          graph_span: 24h
+          all_series_config:
+            extend_to: now
+          yaxis:
+          - id: eff
+            min: 0
+            max: 100
+            decimals: 1
+            apex_config:
+              tickAmount: 4
+              title:
+                text: Efficiency %
+          - id: pwr
+            opposite: true
+            min: 0
+            max: 1200
+            decimals: 0
+            apex_config:
+              tickAmount: 4
+              title:
+                text: AC Watts
+          series:
+          - entity: sensor.marstek_venus_3_0_inverter_efficiency
+            yaxis_id: eff
+            name: Efficiency
+            type: line
+            color: '#00e396'
+            stroke_width: 1
+            curve: straight
+            group_by:
+              func: avg
+              duration: 10m
+              fill: 'null'
+            show:
+              in_header: true
+              legend_value: false
+            data_generator: |
+              const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+              const power = units.map((u) => `sensor.${u}_ac_power`), efficiency = units.map((u) => `sensor.${u}_conversion_efficiency`);
+              const ids = [...power, ...efficiency];
+              const span = Math.round((end.getTime() - start.getTime()) / 3600000);
+              const bucket = { 3: 60000, 12: 300000, 24: 600000 }[span];
+              const from = start.getTime() - 2 * bucket;
+              let feed = window.marstekV3EfficiencyFeed;
+              if (!feed || feed.span !== span || feed.next < from) feed = window.marstekV3EfficiencyFeed = { span, next: from, at: 0, rows: {}, busy: null };
+              if (!feed.busy && Date.now() - feed.at > 5000) {
+                const since = feed.next, asked = Date.now();
+                feed.busy = hass.callWS({ type: 'history/history_during_period', start_time: new Date(since).toISOString(), end_time: new Date(asked + 60000).toISOString(), entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false, include_start_time_state: feed.at === 0 })
+                  .then((reply) => {
+                    ids.forEach((id) => {
+                      const fresh = (reply[id] || []).map((r) => [Math.round(r.lu * 1000), r.s]);
+                      const all = (feed.rows[id] || []).filter((r) => r[0] < since).concat(fresh.filter((r) => r[0] >= since));
+                      feed.rows[id] = all.filter((r, i) => r[0] >= from || !all[i + 1] || all[i + 1][0] >= from);
+                    });
+                    feed.at = asked;
+                    feed.next = asked - 60000;
+                  })
+                  .finally(() => { feed.busy = null; });
+              }
+              if (feed.busy) await feed.busy;
+              const num = (s) => { const x = parseFloat(s); return Number.isFinite(x) ? x : 0; };
+              const value = (now) => {
+                const out = power.map((id) => Math.max(0, num(now[id])));
+                let watts = 0, sum = 0;
+                out.forEach((w, i) => {
+                  const e = num(now[efficiency[i]]);
+                  if (w > 0 && e > 10 && e <= 100) { watts += w; sum += w * e; }
+                });
+                return watts ? Math.round((sum / watts) * 10) / 10 : null;
+              };
+              const changes = ids.flatMap((id) => (feed.rows[id] || []).map((r) => [r[0], id, r[1]])).sort((x, y) => x[0] - y[0]);
+              const held = {}, points = new Map();
+              changes.forEach(([t, id, s]) => { held[id] = s; points.set(t, value(held)); });
+              const last = end.getTime() - bucket;
+              const live = value(Object.fromEntries(ids.map((id) => [id, hass.states?.[id]?.state])));
+              return [...[...points].filter((p) => p[0] < last), [end.getTime() - 2, live], [end.getTime() - 1, live]];
+          - entity: sensor.marstek_venus_modbus_ac_power
+            yaxis_id: pwr
+            name: AC Output
+            type: area
+            color: '#feb019'
+            opacity: 0.25
+            stroke_width: 1
+            curve: straight
+            group_by:
+              func: avg
+              duration: 10m
+              fill: zero
+            show:
+              in_header: true
+              legend_value: false
+            data_generator: |
+              const units = ['marstek_venus_modbus', 'garage_marstek_battery_b'];
+              const power = units.map((u) => `sensor.${u}_ac_power`), efficiency = units.map((u) => `sensor.${u}_conversion_efficiency`);
+              const ids = [...power, ...efficiency];
+              const span = Math.round((end.getTime() - start.getTime()) / 3600000);
+              const bucket = { 3: 60000, 12: 300000, 24: 600000 }[span];
+              const from = start.getTime() - 2 * bucket;
+              let feed = window.marstekV3EfficiencyFeed;
+              if (!feed || feed.span !== span || feed.next < from) feed = window.marstekV3EfficiencyFeed = { span, next: from, at: 0, rows: {}, busy: null };
+              if (!feed.busy && Date.now() - feed.at > 5000) {
+                const since = feed.next, asked = Date.now();
+                feed.busy = hass.callWS({ type: 'history/history_during_period', start_time: new Date(since).toISOString(), end_time: new Date(asked + 60000).toISOString(), entity_ids: ids, minimal_response: true, no_attributes: true, significant_changes_only: false, include_start_time_state: feed.at === 0 })
+                  .then((reply) => {
+                    ids.forEach((id) => {
+                      const fresh = (reply[id] || []).map((r) => [Math.round(r.lu * 1000), r.s]);
+                      const all = (feed.rows[id] || []).filter((r) => r[0] < since).concat(fresh.filter((r) => r[0] >= since));
+                      feed.rows[id] = all.filter((r, i) => r[0] >= from || !all[i + 1] || all[i + 1][0] >= from);
+                    });
+                    feed.at = asked;
+                    feed.next = asked - 60000;
+                  })
+                  .finally(() => { feed.busy = null; });
+              }
+              if (feed.busy) await feed.busy;
+              const num = (s) => { const x = parseFloat(s); return Number.isFinite(x) ? x : 0; };
+              const value = (now) => {
+                const out = power.map((id) => Math.max(0, num(now[id])));
+                return out[0] + out[1];
+              };
+              const changes = ids.flatMap((id) => (feed.rows[id] || []).map((r) => [r[0], id, r[1]])).sort((x, y) => x[0] - y[0]);
+              const held = {}, points = new Map();
+              changes.forEach(([t, id, s]) => { held[id] = s; points.set(t, value(held)); });
+              const last = end.getTime() - bucket;
+              const live = value(Object.fromEntries(ids.map((id) => [id, hass.states?.[id]?.state])));
+              return [...[...points].filter((p) => p[0] < last), [end.getTime() - 2, live], [end.getTime() - 1, live]];
+          apex_config:
+            annotations:
+              yaxis:
+              - y: 75
+                yAxisIndex: 0
+                borderColor: '#ff4560'
+                strokeDashArray: 4
+          update_interval: 10s
