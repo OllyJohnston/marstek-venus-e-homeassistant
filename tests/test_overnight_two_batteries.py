@@ -62,8 +62,8 @@ for primary, secondary in ((A, B), (B, A)):
           str(w.get(primary, "charge_w")))
     check(w.get(secondary, "charge_w") == 400, f"{tag}: secondary spreads 30 to 50 % over the window",
           str(w.get(secondary, "charge_w")))
-    check(w.get(primary, "ceiling") == 100 and w.get(secondary, "ceiling") == 100,
-          f"{tag}: both Charge to SoC stay at 100", f"{w.get(primary, 'ceiling')} / {w.get(secondary, 'ceiling')}")
+    check(w.get(primary, "ceiling") == 100 and w.get(secondary, "ceiling") == 50,
+          f"{tag}: each Charge to SoC is that unit's target", f"{w.get(primary, 'ceiling')} / {w.get(secondary, 'ceiling')}")
     check(float(w.values[RECORD]) == 1450, f"{tag}: the power record holds the sum", w.values[RECORD])
     check(not w.broken, f"{tag}: limits held on every write", str(w.broken))
 
@@ -182,17 +182,84 @@ for unit, other in ((A, B), (B, A)):
           f"cutoff: {NAMES[unit]} refusing still stops {NAMES[other]}")
     check(w.get(unit, "mode") == "standby", f"cutoff: {NAMES[unit]} is still sent standby")
 
-print("\n  05:28 and 05:30:")
+print("\n  05:28 stops the charge, then puts every Charge to SoC back to 100 before the tariff changes:")
+STOP = ["0", "0", "standby"]
+for primary, secondary in ((A, B), (B, A)):
+    tag = f"{NAMES[secondary]} secondary"
+    w = World(primary, secondary)
+    w.fire(clock(0, 32))
+    w.fire(clock(5, 28), "safety_cutoff")
+    check(w.get(secondary, "ceiling") == 100, f"{tag}: from its 50 % target to 100", str(w.get(secondary, "ceiling")))
+    check([x[2] for x in w.wrote_to(secondary)] == STOP + ["100", "standby"], f"{tag}: stopped, restored, stood by",
+          str(w.wrote_to(secondary)))
+    check([x[2] for x in w.wrote_to(primary)] == STOP, f"{tag}: the primary, already at 100, is only stopped",
+          str(w.wrote_to(primary)))
+    check(not w.charging(A) and not w.charging(B), f"{tag}: both idle")
+    check(float(w.values[RECORD]) == 0, f"{tag}: the power record reads 0", w.values[RECORD])
+    w.fire(clock(5, 29), "ceiling_restore")
+    check(w.writes == [], f"{tag}: the 05:29 retry has nothing to do", str(w.writes))
+retry = next(t for t in NIGHT["triggers"] if t["id"] == "ceiling_restore")
+check(str(retry["at"]) < "05:30", "the retry is before the tariff changes", str(retry["at"]))
+
+
+def left_low(label, primary=A, secondary=B, trigger="safety_cutoff", **values):
+    """Battery B was left at 50 %; it must be restored whatever else has changed."""
+    w = World(primary, secondary)
+    w.set(B, ceiling=50)
+    w.values.update(values)
+    w.fire(clock(5, 28), trigger)
+    check(w.get(B, "ceiling") == 100 and w.get(B, "mode") == "standby", f"restored when {label}",
+          str(w.wrote_to(B)))
+
+
+left_low("the secondary's target is unreadable", **{SECOND_TARGET: "unavailable"})
+left_low("the picker was moved to A only", secondary=A)
+left_low("both roles read B, mid-swap", primary=B)
+left_low("its battery level is unreadable", **{f"sensor.{B}_battery_soc": "unavailable"})
+left_low("05:28 was missed", trigger="ceiling_restore")
+for label, values in (("RS485 is off", {f"switch.{B}_rs485_control_mode": "off"}),
+                      ("Charge to SoC is unreadable", {f"number.{B}_charge_to_soc": "unavailable"}),
+                      ("Force Mode is unreadable", {f"select.{B}_force_mode": "unavailable"})):
+    w = World()
+    w.set(B, ceiling=50)
+    w.values.update(values)
+    w.fire(clock(5, 29), "ceiling_restore")
+    check(not [x for x in w.wrote_to(B) if x[1].endswith("charge_to_soc")], f"not written while {label}",
+          str(w.wrote_to(B)))
+
+# Commands reach the battery at least 10 s apart, and a stop takes up to another 10 s to act.
+print("\n  the 05:28 sequence is over before 05:30, at 10 s a command:")
+for label, primary, secondary in (("two batteries", A, B), ("A only, B left charging", A, A)):
+    w = World(primary, secondary)
+    for unit in (A, B):
+        w.set(unit, mode="charge", charge_w=400, ceiling=50)
+    w.fire(clock(5, 28), "safety_cutoff")
+    commands = [x for x in w.writes if not x[1].startswith("input_number.")]
+    seconds = len(commands) * 10 + 10
+    check(w.get(A, "ceiling") == w.get(B, "ceiling") == 100 and seconds <= 120,
+          f"{label}: {len(commands)} commands, done by {clock(5, 28) + dt.timedelta(seconds=seconds):%H:%M:%S}")
+
+print("\n  a restart in the charge window re-runs the automation with no trigger of its own:")
+w = World()
+w.fire(clock(2, 0), None)
+check(w.get(B, "ceiling") == 50 and w.charging(B), "B is put on its 50 % target, not 100",
+      f"{w.get(B, 'ceiling')} {w.wrote_to(B)}")
+
+print("\n  a target under the lowest Charge to SoC the unit accepts:")
+w = World()
+w.set(B, soc=10)
+w.values[SECOND_TARGET] = "11"
+w.fire(clock(0, 32))
+check(w.get(B, "ceiling") == 12 and w.charging(B), "12 is written, and it charges", f"{w.wrote_to(B)}")
+
+print("\n  the target changes mid-charge:")
 w = World()
 w.fire(clock(0, 32))
-w.fire(clock(5, 28), "safety_cutoff")
-for unit in (A, B):
-    check(w.get(unit, "mode") == "standby" and w.get(unit, "charge_w") == 0, f"cutoff stops {NAMES[unit]}")
-check(float(w.values[RECORD]) == 0, "and the power record reads 0", w.values[RECORD])
-w.set(B, ceiling=99)
-w.fire(clock(5, 30, 7), "ceiling_restore")
-check(w.get(B, "ceiling") == 100 and w.get(B, "mode") == "standby", "a low Charge to SoC is restored, then standby")
-check(w.wrote_to(A) == [], "a unit already at 100 is not written", str(w.wrote_to(A)))
+w.values[SECOND_TARGET] = "45"
+w.fire(clock(1, 0))
+check(w.get(B, "ceiling") == 45 and w.charging(B), "the ceiling follows and it carries on charging",
+      f"{w.get(B, 'ceiling')} {w.wrote_to(B)}")
+check(not w.broken, "limits held on every write", str(w.broken))
 
 print("\n  roles:")
 w = World(A, A)
@@ -254,6 +321,8 @@ for label, soc_p, soc_s, full_by in (("from 12 and 12 %", 12, 12, clock(5, 0)),
         check(holding, f"{tag}: and still in charge at the cutoff")
         check(50 <= w.get(secondary, "soc") <= 51, f"{tag}: secondary stops at 50 %", str(w.get(secondary, "soc")))
         check(not broken, f"{tag}: limits held on every write", str(broken[:3]))
+        check(w.get(primary, "ceiling") == 100 and w.get(secondary, "ceiling") == 100
+              and not w.charging(primary) and not w.charging(secondary), f"{tag}: both end at 100 and idle")
 w, full_at, holding, broken = night(A, B, 40, 40, cap=400)
 check(not broken and w.get(A, "soc") > 65 and w.get(B, "soc") >= 50, "cold night: both charge at 400 W",
       f"{w.get(A, 'soc')} / {w.get(B, 'soc')}")

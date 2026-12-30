@@ -39,7 +39,7 @@ triggers:
   at: 05:28:00
   id: safety_cutoff
 - trigger: time
-  at: 05:30:07
+  at: 05:29:00
   id: ceiling_restore
 variables:
   units:
@@ -64,7 +64,7 @@ conditions:
     id: ceiling_restore
 # Both roles reading the second battery means the picker is mid-change.
 - condition: template
-  value_template: "{{ trigger.id == 'safety_cutoff' or not (primary == units[1] and secondary == units[1]) }}"
+  value_template: "{{ trigger.id in ['safety_cutoff', 'ceiling_restore'] or not (primary == units[1] and secondary == units[1]) }}"
 actions:
 - variables:
     in_cheap_window: "{{ today_at('00:32') <= now() < today_at('05:28') }}"
@@ -98,7 +98,7 @@ actions:
         {% set ns.plan = [{'unit': unit,
                            'other': units[1] if unit == units[0] else units[0],
                            'target': target,
-                           'ceiling': 100 if paired else target | int(100),
+                           'ceiling': [target | int(100), 12] | max,
                            'watts': [own, room] | min,
                            'room': room,
                            'hold_full': full,
@@ -202,27 +202,6 @@ actions:
           data:
             option: standby
           continue_on_error: true
-      - conditions:
-        - condition: trigger
-          id: ceiling_restore
-        sequence:
-        - if:
-          - condition: template
-            value_template: "{{ states('number.' ~ repeat.item.unit ~ '_charge_to_soc') | float(100) < 100 }}"
-          then:
-          - action: number.set_value
-            target:
-              entity_id: number.{{ unit }}_charge_to_soc
-            data:
-              value: 100
-          - delay:
-              seconds: 1
-          - action: select.select_option
-            target:
-              entity_id: select.{{ unit }}_force_mode
-            data:
-              option: standby
-      # At a target below 100 %: stop.
       - conditions:
         - condition: template
           value_template: >-
@@ -351,6 +330,36 @@ actions:
           continue_on_error: true
       # A refused write ends this battery's turn, not the other's.
       continue_on_error: true
+# Straight after the 05:28 stop, and before the tariff changes, every Charge to SoC goes back to 100
+# so that solar is not stopped at a night target, whatever tonight's plan or the picker now says.
+# The write starts a charge: stand by straight after. The 05:29 trigger is a retry.
+- repeat:
+    for_each: "{{ units if trigger.id in ['safety_cutoff', 'ceiling_restore'] else [] }}"
+    sequence:
+    - if:
+      - condition: template
+        value_template: >-
+          {{ is_state('switch.' ~ repeat.item ~ '_rs485_control_mode', 'on')
+             and has_value('select.' ~ repeat.item ~ '_force_mode') }}
+      then:
+      - if:
+        - condition: template
+          value_template: "{{ states('number.' ~ repeat.item ~ '_charge_to_soc') | float(100) < 100 }}"
+        then:
+        - action: number.set_value
+          target:
+            entity_id: number.{{ repeat.item }}_charge_to_soc
+          data:
+            value: 100
+          continue_on_error: true
+        - delay:
+            seconds: 1
+        - action: select.select_option
+          target:
+            entity_id: select.{{ repeat.item }}_force_mode
+          data:
+            option: standby
+          continue_on_error: true
 trace:
   stored_traces: 50
 # Queued so that the 05:28 cutoff is not lost behind a run still in progress.

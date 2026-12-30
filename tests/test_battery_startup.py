@@ -71,16 +71,41 @@ print('\nBattery B is stood by, and nothing of A\'s is touched:')
 init, full, zero, standby = steps(B)
 for name, expected, got in (
         ('calibration armed for A', init + zero + [standby], boot(B, calibrating=True)),
-        ('cheap window', init + zero + [standby], boot(B, now=NIGHT)),
+        ('cheap window: stood down, overnight charge restarted', init + zero + [standby, OVERNIGHT],
+         boot(B, now=NIGHT)),
         ('day, ceiling already 100', init + zero + [standby], boot(B)),
-        ('day, ceiling below 100: left alone', init + zero + [standby], boot(B, ceiling='80'))):
+        ('day, ceiling below 100', init + [full, standby] + zero + [standby], boot(B, ceiling='50')),
+        ('cheap window, ceiling below 100: left for the overnight charge', init + zero + [standby, OVERNIGHT],
+         boot(B, now=NIGHT, ceiling='50')),
+        ('after the 05:28 stop: restored', init + [full, standby] + zero + [standby],
+         boot(B, now=NIGHT.replace(hour=5, minute=28, second=30), ceiling='50'))):
     check(got == expected, name, '' if got == expected else str(got))
 
+class AnswersLate:
+    """Charge to SoC is unreadable when the script starts and answers while it waits."""
+
+    def __init__(self, unit):
+        self.unit = unit
+
+    def now(self):
+        return DAY
+
+    def passes(self, states, duration, until=None):
+        if until:
+            states[f'number.{self.unit}_charge_to_soc'] = ha.St('50')
+        return bool(until) and until()
+
+
+for unit, letter in ((A, 'A'), (B, 'B')):
+    init, full, zero, standby = steps(unit)
+    got = run(startup, states(unit, ceiling='unavailable'), clock=AnswersLate(unit), fields={'unit': unit})
+    check(got[len(init):len(init) + 2] == [full, standby], f'Battery {letter}: a late Charge to SoC is still restored',
+          str(got))
+
 print('\nwrites that would start a charge, or be refused:')
-# A write starts a charge, and nothing drives B to stop one, so B is never written.
-for unit, letter, ceilings in ((A, 'A', ('100', 'unavailable', 'unknown')),
-                               (B, 'B', ('80', '99', '100', 'unavailable', 'unknown'))):
-    for ceiling in ceilings:
+# A write starts a charge, so it is only made when the value needs changing.
+for unit, letter in ((A, 'A'), (B, 'B')):
+    for ceiling in ('100', 'unavailable', 'unknown'):
         got = boot(unit, ceiling=ceiling)
         check(bool(got) and not any(t == f'number.{unit}_charge_to_soc' for _, t, _ in got),
               f'Battery {letter}: Charge to SoC {ceiling} is not written')

@@ -149,7 +149,8 @@ for letter, unit, file in (('A', 'marstek_venus_modbus', 'modbus_recovery'),
     # Everything the start-up routine writes, answering again.
     ready = {f'switch.{unit}_rs485_control_mode': 'off', f'select.{unit}_force_mode': 'standby',
              f'number.{unit}_max_charge_power': '1100', f'number.{unit}_max_discharge_power': '600',
-             f'number.{unit}_set_charge_power': '0', f'number.{unit}_set_discharge_power': '0'}
+             f'number.{unit}_set_charge_power': '0', f'number.{unit}_set_discharge_power': '0',
+             f'number.{unit}_charge_to_soc': '50'}
     reload = ('homeassistant.reload_config_entry', soc, {})
     boot = ('script.turn_on', 'script.marstek_battery_startup', {'variables': {'unit': unit}})
     calls = run(recovery, ready, entity_id=soc)

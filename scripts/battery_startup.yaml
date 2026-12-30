@@ -3,7 +3,7 @@
 alias: Marstek Battery Startup
 description: >-
   Sets up one battery. Battery A goes back to what it should be doing now; Battery B is stood by.
-  Calibration, the overnight charge and the shared target helper belong to Battery A alone.
+  Calibration and the shared target helper belong to Battery A alone.
 mode: parallel
 fields:
   unit:
@@ -41,8 +41,8 @@ sequence:
     value: 600
   continue_on_error: true
 - variables:
-    time_num: '{{ now().hour + (now().minute / 60.0) }}'
-    in_cheap_window: '{{ 0.5 <= time_num < 5.483 }}'
+    # Ends at the 05:28 stop: from then on the ceiling is put back to 100 here.
+    in_cheap_window: "{{ today_at('00:30') <= now() < today_at('05:28') }}"
 - choose:
   - conditions:
     - condition: state
@@ -117,40 +117,36 @@ sequence:
       continue_on_error: true
     - delay:
         seconds: 1
-    - if:
-      - condition: template
-        value_template: '{{ is_a }}'
-      then:
-      - action: automation.trigger
-        target:
-          entity_id: automation.marstek_overnight_tou_charge
-        continue_on_error: true
+    # Restarts the charge for whichever batteries it covers, each on its own Charge to SoC.
+    - action: automation.trigger
+      target:
+        entity_id: automation.marstek_overnight_tou_charge
+      continue_on_error: true
   default:
-  # Writing Charge to SoC starts a charge. Only A is written, only when it needs changing, and it is
-  # stood by straight after. Nothing drives B to stop a charge, and nothing lowers its ceiling.
+  # A night charge may have left the ceiling at its target. Writing Charge to SoC starts a charge,
+  # so it is only written when it needs changing, and the battery is stood by straight after.
+  # After a restart it may not be readable yet.
+  - wait_template: "{{ has_value('number.' ~ unit ~ '_charge_to_soc') }}"
+    timeout:
+      minutes: 2
   - if:
     - condition: template
-      value_template: '{{ is_a }}'
+      value_template: "{{ states('number.' ~ unit ~ '_charge_to_soc') | float(100) < 100 }}"
     then:
-    - if:
-      - condition: numeric_state
-        entity_id: number.marstek_venus_modbus_charge_to_soc
-        below: 100
-      then:
-      - action: number.set_value
-        target:
-          entity_id: number.marstek_venus_modbus_charge_to_soc
-        data:
-          value: 100
-        continue_on_error: true
-      - delay:
-          seconds: 1
-      - action: select.select_option
-        target:
-          entity_id: select.marstek_venus_modbus_force_mode
-        data:
-          option: standby
-        continue_on_error: true
+    - action: number.set_value
+      target:
+        entity_id: number.{{ unit }}_charge_to_soc
+      data:
+        value: 100
+      continue_on_error: true
+    - delay:
+        seconds: 1
+    - action: select.select_option
+      target:
+        entity_id: select.{{ unit }}_force_mode
+      data:
+        option: standby
+      continue_on_error: true
   - delay:
       seconds: 1
   - action: number.set_value

@@ -9,12 +9,12 @@ import sys
 import yaml
 
 REGISTER = '_charge_to_soc'
-# "Only if it is below 100": for Battery A by name, or for whichever unit a repeat is handling.
+# "Only if it is below 100": for Battery A by name, or for whichever unit is in hand.
 RESTORE_GUARDS = [
     [{'condition': 'numeric_state', 'entity_id': 'number.marstek_venus_modbus_charge_to_soc', 'below': 100}],
-    [{'condition': 'template',
-      'value_template': "{{ states('number.' ~ repeat.item.unit ~ '_charge_to_soc') | float(100) < 100 }}"}],
-]
+] + [[{'condition': 'template',
+       'value_template': "{{ states('number.' ~ " + unit + " ~ '_charge_to_soc') | float(100) < 100 }}"}]
+     for unit in ('repeat.item', 'unit')]
 
 
 def target(step):

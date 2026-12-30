@@ -24,7 +24,8 @@ actions:
        and has_value('number.marstek_venus_modbus_max_charge_power')
        and has_value('number.marstek_venus_modbus_max_discharge_power')
        and has_value('number.marstek_venus_modbus_set_charge_power')
-       and has_value('number.marstek_venus_modbus_set_discharge_power') }}
+       and has_value('number.marstek_venus_modbus_set_discharge_power')
+       and has_value('number.marstek_venus_modbus_charge_to_soc') }}
 - action: script.turn_on
   target:
     entity_id: script.marstek_battery_startup
