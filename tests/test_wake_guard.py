@@ -30,7 +30,7 @@ if errs:
 print('\n2. wake_dis_threshold truth table')
 print(f"   {'recent':<8}{'grid_w':>8}{'hour':>6}   {'wake':>6}  {'expect':>7}   result")
 print('   ' + '-' * 52)
-CASES = [(True, -50, 14, 150), (True, 0, 14, 150), (True, 30, 14, 150), (True, 31, 14, 100), (True, 127, 14, 100), (True, 5, 10, 150), (True, 127, 10, 85), (False, 127, 14, 100), (False, 0, 14, 100), (False, 127, 10, 85)]
+CASES = [(True, -50, 14, 150), (True, 0, 14, 150), (True, 30, 14, 150), (True, 31, 14, 85), (True, 127, 14, 85), (True, 5, 10, 150), (True, 127, 10, 85)] + [(False, 127, h, 85) for h in (0, 8, 9, 10, 11, 14, 20)] + [(False, 0, 14, 85)]
 for recent, grid, hour, expect in CASES:
     got = render(vars_block, dict(BASE, **{'sensor.marstek_grid_w': str(grid)}), RECENT if recent else STALE, hour)
     ok = got == expect

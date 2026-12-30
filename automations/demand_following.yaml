@@ -164,16 +164,14 @@ actions:
     wake_dis_threshold: |-
       {% if was_charging_recently | bool and (grid_w | float(0)) <= 30 %}
         150
-      {% elif 9.0 <= time_num < 11.0 %}
-        85
       {% else %}
-        100
+        85
       {% endif %}
     effective_dis_threshold: |-
       {% if dis_is_discharging | bool %}
         {{ dis_floor | int(80) }}
       {% else %}
-        {{ wake_dis_threshold | int(100) }}
+        {{ wake_dis_threshold | int(85) }}
       {% endif %}
     # What both batteries are being told to do, whichever role they hold.
     expected_ac: |-
@@ -258,7 +256,7 @@ actions:
           {{ cur_dis_set | int(0) }}
         {% endif %}
       {% else %}
-        {% if absolute_target >= (effective_dis_threshold | float(100)) %}
+        {% if absolute_target >= (effective_dis_threshold | float(85)) %}
           {{ [absolute_target | round(0) | int, dis_cap | int] | min }}
         {% else %}
           0
