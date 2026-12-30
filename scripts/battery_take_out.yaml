@@ -1,0 +1,38 @@
+# Takes one battery out of service. Script id: marstek_battery_take_out
+alias: Marstek Battery Take Out Of Service
+description: >-
+  Stands a battery by and hands its jobs to the other until it is returned. Only one can be out.
+mode: single
+fields:
+  unit:
+    name: Battery
+    description: The entity ID prefix of the battery to take out.
+    required: true
+    selector:
+      select:
+        options:
+        - label: Battery A
+          value: marstek_venus_modbus
+        - label: Battery B
+          value: garage_marstek_battery_b
+sequence:
+- variables:
+    name: "{{ 'Battery B' if unit == 'garage_marstek_battery_b' else 'Battery A' }}"
+- condition: template
+  value_template: "{{ states('input_select.marstek_out_of_service') in ['Neither', 'unknown', name] }}"
+- if:
+  # Calibration runs Battery A with the demand loop off, so nothing would take over.
+  - condition: template
+    value_template: "{{ is_state('input_boolean.marstek_battery_calibration_active', 'on') }}"
+  then:
+  - action: persistent_notification.create
+    data:
+      notification_id: marstek_out_of_service
+      title: Marstek battery NOT taken out
+      message: A calibration charge is running. Finish or cancel it first.
+  else:
+  - action: input_select.select_option
+    target:
+      entity_id: input_select.marstek_out_of_service
+    data:
+      option: '{{ name }}'

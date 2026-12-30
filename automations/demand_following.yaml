@@ -2,7 +2,8 @@
 # With two batteries the secondary takes the solar, then the primary once the secondary is full. The
 # primary covers the load until it is nearly empty and the secondary takes over
 # (sensor.marstek_serving). Either takes both jobs while the other cannot be used. The other is
-# stood down before either is driven. With the picker on A only, every role is Battery A.
+# stood down before either is driven. With the picker on A only, every role is Battery A; with a
+# battery out of service, every role is the other one.
 # Paste into a new automation (Edit in YAML).
 alias: Marstek Demand-Following
 description: Covers house load and soaks up solar surplus, every 5 s outside the cheap window.
@@ -16,6 +17,9 @@ variables:
   charge_limit_sensors:
     marstek_venus_modbus: sensor.marstek_charge_limit
     garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
+  # The battery taken out of service, if any.
+  out_unit: "{{ {'Battery A': 'marstek_venus_modbus', 'Battery B': 'garage_marstek_battery_b'}
+    .get(states('input_select.marstek_out_of_service'), '') }}"
   dis_unit: |-
     {{ states('sensor.marstek_serving') }}
   claim_sensors:
@@ -55,11 +59,12 @@ variables:
     {{ is_state('switch.' ~ chg_unit ~ '_rs485_control_mode', 'on')
        and has_value('sensor.' ~ chg_unit ~ '_battery_soc') and has_value('select.' ~ chg_unit ~ '_force_mode') }}
 conditions:
-# Both roles reading Battery B happens only while the picker is part way through a change.
+# Both roles reading Battery B otherwise happens only while the picker is part way through a change.
 - condition: template
   value_template: |-
     {{ dis_unit in units and chg_unit in units
-       and not (states('sensor.marstek_primary') == units[1] and states('sensor.marstek_secondary') == units[1]) }}
+       and not (states('sensor.marstek_primary') == units[1] and states('sensor.marstek_secondary') == units[1]
+                and out_unit != units[0]) }}
 - condition: template
   value_template: |-
     {{ has_value('sensor.marstek_grid_w') and (dis_ok | bool or chg_ok | bool) }}
@@ -196,7 +201,7 @@ actions:
     lost: |-
       {% set p = states('sensor.marstek_primary') %} {% set s = states('sensor.marstek_secondary') %}
       {% set ns = namespace(out=[]) %}
-      {% for u in units if p != s
+      {% for u in units if (p != s or u == out_unit)
             and not (is_state('switch.' ~ u ~ '_rs485_control_mode', 'on')
                      and has_value('sensor.' ~ u ~ '_battery_soc') and has_value('select.' ~ u ~ '_force_mode')) %}
         {% set ns.out = ns.out + [u] %}

@@ -63,6 +63,9 @@ def perform(step, ctx, calls, refuse):
     if 'variables' in step:
         for key, value in step['variables'].items():
             ctx[key] = render(value, ctx)
+    elif 'condition' in step:
+        if not holds(step, ctx):
+            raise Waiting('condition')
     elif 'if' in step:
         met = all(holds(c, ctx) for c in step['if'])
         execute(step['then'] if met else step.get('else', []), ctx, calls, refuse)

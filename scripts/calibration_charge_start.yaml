@@ -6,6 +6,9 @@ sequence:
 - condition: state
   entity_id: input_boolean.marstek_battery_calibration_active
   state: 'on'
+# Battery A cannot be calibrated while it is out of service.
+- condition: template
+  value_template: "{{ not is_state('input_select.marstek_out_of_service', 'Battery A') }}"
 - action: automation.turn_off
   target:
     entity_id: automation.marstek_demand_following

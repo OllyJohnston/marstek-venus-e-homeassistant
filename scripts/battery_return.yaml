@@ -1,0 +1,37 @@
+# Returns the battery that is out of service. Script id: marstek_battery_return
+alias: Marstek Battery Return To Service
+description: Sets the returned battery up again, then lets it take its share of the jobs.
+mode: single
+sequence:
+- variables:
+    unit: >-
+      {{ {'Battery A': 'marstek_venus_modbus', 'Battery B': 'garage_marstek_battery_b'}
+         .get(states('input_select.marstek_out_of_service'), '') }}
+- condition: template
+  value_template: "{{ unit != '' }}"
+- if:
+  - condition: template
+    value_template: >-
+      {{ has_value('switch.' ~ unit ~ '_rs485_control_mode') and has_value('select.' ~ unit ~ '_force_mode') }}
+  then:
+  # Set up while still marked out, so that nothing drives it until Charge to SoC is back to 100.
+  - action: script.marstek_battery_startup
+    data:
+      unit: '{{ unit }}'
+    continue_on_error: true
+  - action: input_select.select_option
+    target:
+      entity_id: input_select.marstek_out_of_service
+    data:
+      option: Neither
+  - action: persistent_notification.dismiss
+    data:
+      notification_id: marstek_out_of_service
+  else:
+  - action: persistent_notification.create
+    data:
+      notification_id: marstek_out_of_service
+      title: Marstek battery NOT returned
+      message: >-
+        {{ states('input_select.marstek_out_of_service') }} is not answering. Switch it on, wait a
+        minute, then try again.

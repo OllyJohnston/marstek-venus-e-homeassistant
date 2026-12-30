@@ -45,6 +45,14 @@ input_select:
     - A
     - B
     - Auto
+  # A battery taken out for maintenance. Set by the take-out and return scripts.
+  marstek_out_of_service:
+    name: Marstek Out Of Service
+    icon: mdi:wrench
+    options:
+    - Neither
+    - Battery A
+    - Battery B
 template:
 # What Battery A is drawing, or may be drawing, from the circuit. Trigger-based, so the value
 # survives a restart: a battery lost mid-charge is assumed to draw its full 1100 W.
@@ -197,20 +205,31 @@ template:
         {{ this.state | float(0) if this is defined and this else 0 }}
       {% endif %}
 - sensor:
+  # While a battery is out of service both roles are the other one, whatever the picker says.
   - name: Marstek Primary
     default_entity_id: sensor.marstek_primary
     unique_id: marstek_primary
     state: |-
-      {% set pick = states('input_select.marstek_primary_override') %}
-      {% set b_day = (now() - timedelta(minutes=31)).toordinal() % 2 == 1 %}
-      {{ 'garage_marstek_battery_b' if pick == 'B' or (pick == 'Auto' and b_day) else 'marstek_venus_modbus' }}
+      {% set out = states('input_select.marstek_out_of_service') %}
+      {% if out in ['Battery A', 'Battery B'] %}
+        {{ 'garage_marstek_battery_b' if out == 'Battery A' else 'marstek_venus_modbus' }}
+      {% else %}
+        {% set pick = states('input_select.marstek_primary_override') %}
+        {% set b_day = (now() - timedelta(minutes=31)).toordinal() % 2 == 1 %}
+        {{ 'garage_marstek_battery_b' if pick == 'B' or (pick == 'Auto' and b_day) else 'marstek_venus_modbus' }}
+      {% endif %}
   - name: Marstek Secondary
     default_entity_id: sensor.marstek_secondary
     unique_id: marstek_secondary
     state: |-
-      {% set a_first = states('sensor.marstek_primary') == 'marstek_venus_modbus' %}
-      {% set paired = states('input_select.marstek_primary_override') in ['A', 'Auto'] %}
-      {{ 'garage_marstek_battery_b' if a_first and paired else 'marstek_venus_modbus' }}
+      {% set out = states('input_select.marstek_out_of_service') %}
+      {% if out in ['Battery A', 'Battery B'] %}
+        {{ 'garage_marstek_battery_b' if out == 'Battery A' else 'marstek_venus_modbus' }}
+      {% else %}
+        {% set a_first = states('sensor.marstek_primary') == 'marstek_venus_modbus' %}
+        {% set paired = states('input_select.marstek_primary_override') in ['A', 'Auto'] %}
+        {{ 'garage_marstek_battery_b' if a_first and paired else 'marstek_venus_modbus' }}
+      {% endif %}
   # The battery that covers the house: the primary, or the secondary while the latch says today's
   # primary ran down. Whichever that is, the other stands in while it cannot be used.
   - name: Marstek Serving

@@ -1,5 +1,6 @@
 # Says when a battery cannot be used and the other has taken over its jobs, and clears the
 # message once it is back. The switching itself is in sensor.marstek_serving and demand_following.
+# A battery taken out of service is not reported.
 # Paste into a new automation (Edit in YAML).
 alias: 'Marstek Failover: Battery Unavailable'
 description: Notifies while one of two batteries cannot be used. Does nothing with one battery.
@@ -14,10 +15,13 @@ triggers:
 # Who is covering can change just after a battery is marked out.
 - trigger: state
   entity_id: sensor.marstek_serving
+- trigger: state
+  entity_id: input_select.marstek_out_of_service
 conditions:
 - condition: template
   value_template: >-
-    {{ states('sensor.marstek_primary') != states('sensor.marstek_secondary') }}
+    {{ states('sensor.marstek_primary') != states('sensor.marstek_secondary')
+       or states('input_select.marstek_out_of_service') in ['Battery A', 'Battery B'] }}
 actions:
 - variables:
     message: >-
@@ -26,7 +30,8 @@ actions:
                        'garage_marstek_battery_b': 'binary_sensor.marstek_battery_b_usable'} %}
       {% set ns = namespace(out=[], lines=[]) %}
       {% for unit, name in names.items()
-            if is_state(usable[unit], 'off') %}
+            if is_state(usable[unit], 'off')
+               and not is_state('input_select.marstek_out_of_service', name) %}
         {% if is_state('switch.' ~ unit ~ '_rs485_control_mode', 'off') %}
           {% set why = 'has RS485 control off' %}
         {% elif has_value('sensor.' ~ unit ~ '_battery_soc') and has_value('select.' ~ unit ~ '_force_mode') %}
@@ -39,7 +44,8 @@ actions:
       {% endfor %}
       {% set covering = states('sensor.marstek_serving') %}
       {% if ns.out %}
-        {% set now_covering = 'Neither battery can be used.' if ns.out | count > 1
+        {% set now_covering = 'Neither battery can be used.'
+           if ns.out | count > 1 or states('input_select.marstek_out_of_service') in names.values()
            else names.get(covering, 'The other') ~ ' is covering the house.' %}
         {{ ns.lines | join(' ') ~ ' ' ~ now_covering }}
       {% endif %}

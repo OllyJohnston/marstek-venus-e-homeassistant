@@ -15,6 +15,9 @@ triggers:
   - sensor.marstek_secondary_night_target
   - sensor.marstek_charge_limit
   - sensor.garage_marstek_battery_b_charge_limit
+  # A battery taken out of service or returned, or the picker changed.
+  - sensor.marstek_primary
+  - sensor.marstek_secondary
   id: check_loop
 - trigger: time_pattern
   minutes: /10
@@ -53,6 +56,11 @@ variables:
   unit_limit_w: 1100
   primary: "{{ states('sensor.marstek_primary') }}"
   secondary: "{{ states('sensor.marstek_secondary') }}"
+  # The battery taken out of service, if any.
+  out_unit: "{{ {'Battery A': 'marstek_venus_modbus', 'Battery B': 'garage_marstek_battery_b'}
+    .get(states('input_select.marstek_out_of_service'), '') }}"
+  # The one battery to run with when there are not two.
+  solo: "{{ primary if primary in units else units[0] }}"
   paired: '{{ primary in units and secondary in units and primary != secondary }}'
 conditions:
 - condition: or
@@ -62,9 +70,11 @@ conditions:
     before: 05:28:30
   - condition: trigger
     id: ceiling_restore
-# Both roles reading the second battery means the picker is mid-change.
+# Both roles reading the second battery means the picker is mid-change, unless the first is out.
 - condition: template
-  value_template: "{{ trigger.id in ['safety_cutoff', 'ceiling_restore'] or not (primary == units[1] and secondary == units[1]) }}"
+  value_template: >-
+    {{ trigger.id in ['safety_cutoff', 'ceiling_restore']
+       or not (primary == units[1] and secondary == units[1] and out_unit != units[0]) }}
 actions:
 - variables:
     in_cheap_window: "{{ today_at('00:32') <= now() < today_at('05:28') }}"
@@ -72,7 +82,7 @@ actions:
     # room on the circuit before the primary's rate goes up.
     plan: >-
       {% set ns = namespace(plan=[], primary_claim=0) %}
-      {% for unit in ([primary, secondary] if paired else [units[0]]) %}
+      {% for unit in ([primary, secondary] if paired else [solo]) %}
         {% set second = paired and unit == secondary %}
         {% set full = paired and not second %}
         {% set goal = 'sensor.marstek_secondary_night_target' if second else 'sensor.marstek_overnight_target_soc' %}
@@ -110,7 +120,7 @@ actions:
     # one still discharging.
     to_stop: >-
       {% set ns = namespace(out=[]) %}
-      {% set planned = [primary, secondary] if paired else [units[0]] %}
+      {% set planned = [primary, secondary] if paired else [solo] %}
       {% if trigger.id != 'ceiling_restore' %}
         {% for unit in units if is_state('switch.' ~ unit ~ '_rs485_control_mode', 'on')
                              and has_value('select.' ~ unit ~ '_force_mode') %}
@@ -334,7 +344,9 @@ actions:
 # so that solar is not stopped at a night target, whatever tonight's plan or the picker now says.
 # The write starts a charge: stand by straight after. The 05:29 trigger is a retry.
 - repeat:
-    for_each: "{{ units if trigger.id in ['safety_cutoff', 'ceiling_restore'] else [] }}"
+    # Not on one that is out of service: it is reset when it is returned.
+    for_each: >-
+      {{ units | reject('equalto', out_unit) | list if trigger.id in ['safety_cutoff', 'ceiling_restore'] else [] }}
     sequence:
     - if:
       - condition: template

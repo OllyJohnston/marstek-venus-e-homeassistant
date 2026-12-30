@@ -20,7 +20,17 @@ variables:
   secondary: "{{ states('sensor.marstek_secondary') }}"
   paired: '{{ primary in units and secondary in units and primary != secondary }}'
   # The batteries this window is run with: both, or just the first.
-  in_play: '{{ [primary, secondary] if paired else [units[0]] }}'
+  # The battery taken out of service, if any.
+  out_unit: "{{ {'Battery A': 'marstek_venus_modbus', 'Battery B': 'garage_marstek_battery_b'}
+    .get(states('input_select.marstek_out_of_service'), '') }}"
+  solo: "{{ primary if primary in units else units[0] }}"
+  in_play: '{{ [primary, secondary] if paired else [solo] }}'
+  unit_names:
+    marstek_venus_modbus: Battery A
+    garage_marstek_battery_b: Battery B
+  claim_sensors:
+    marstek_venus_modbus: sensor.marstek_battery_a_charge_claim
+    garage_marstek_battery_b: sensor.marstek_battery_b_charge_claim
 actions:
 - variables:
     slot_ts: '{{ state_attr(''input_datetime.marstek_free_power_start'', ''timestamp'') | float(0) }}'
@@ -58,10 +68,10 @@ actions:
             # The batteries to charge, in turn: the secondary, then the primary. One that is
             # full or cannot take a charge is passed over, but the last still holds at 100 %.
             queue: >-
-              {% if primary == units[1] and secondary == units[1] %}
+              {% if primary == units[1] and secondary == units[1] and out_unit != units[0] %}
                 []
               {% elif not paired %}
-                {{ [units[0]] }}
+                {{ [solo] }}
               {% else %}
                 {% set ns = namespace(usable=[], open=[]) %}
                 {% for unit in [secondary, primary]
@@ -95,13 +105,15 @@ actions:
             # The next battery waits for the one before to fill, or to be stopped by temperature.
             - wait_template: >-
                 {{ repeat.first or states('sensor.' ~ queue[0] ~ '_battery_soc') | float(0) >= 100
-                   or states(charge_limit_sensors[queue[0]]) | int(400) == 0 }}
+                   or states(charge_limit_sensors[queue[0]]) | int(400) == 0
+                   or states('input_select.marstek_out_of_service') == unit_names[queue[0]] }}
               timeout:
                 seconds: '{{ [deadline - now().timestamp(), 0] | max | int }}'
               continue_on_timeout: true
             - if:
               - condition: template
-                value_template: '{{ wait.completed }}'
+                value_template: >-
+                  {{ wait.completed and states('input_select.marstek_out_of_service') != unit_names[unit] }}
               then:
               # Stop any other battery that is holding a command.
               - repeat:
@@ -142,7 +154,9 @@ actions:
               - wait_template: >-
                   {% set other = units[1] if unit == units[0] else units[0] %}
                   {{ not paired or (is_state('switch.' ~ other ~ '_rs485_control_mode', 'on')
-                     and states('select.' ~ other ~ '_force_mode') | lower == 'standby') }}
+                     and states('select.' ~ other ~ '_force_mode') | lower == 'standby')
+                     or (states('input_select.marstek_out_of_service') == unit_names[other]
+                         and states(claim_sensors[other]) | float(0) <= 0) }}
                 timeout:
                   seconds: 10
                 continue_on_timeout: true

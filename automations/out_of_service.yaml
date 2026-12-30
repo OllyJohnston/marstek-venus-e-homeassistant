@@ -1,0 +1,107 @@
+# Stands by a battery that has been taken out of service, and stands it by again if it leaves standby.
+# The other battery takes over through sensor.marstek_primary and sensor.marstek_secondary. This stops
+# Home Assistant using the battery; it does not isolate it, so switch it off before working on it.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek: Out Of Service'
+description: Stands by the battery that is out of service and keeps it so.
+triggers:
+- trigger: state
+  entity_id: input_select.marstek_out_of_service
+- trigger: state
+  entity_id:
+  - select.marstek_venus_modbus_force_mode
+  - select.garage_marstek_battery_b_force_mode
+variables:
+  unit: >-
+    {{ {'Battery A': 'marstek_venus_modbus', 'Battery B': 'garage_marstek_battery_b'}
+       .get(states('input_select.marstek_out_of_service'), '') }}
+conditions:
+# Nothing to do for the other battery's changes.
+- condition: template
+  value_template: >-
+    {{ unit != ''
+       and trigger.entity_id | default('input_select.marstek_out_of_service')
+           in ['input_select.marstek_out_of_service', 'select.' ~ unit ~ '_force_mode'] }}
+actions:
+- variables:
+    name: "{{ states('input_select.marstek_out_of_service') }}"
+    claims: >-
+      {{ ['sensor.marstek_battery_b_charge_claim', 'sensor.marstek_battery_b_discharge_claim']
+         if unit == 'garage_marstek_battery_b'
+         else ['sensor.marstek_battery_a_charge_claim', 'sensor.marstek_battery_a_discharge_claim'] }}
+# Time for the roles to change and for a demand loop run already under way to finish.
+- delay:
+    seconds: 10
+# It may have been returned meanwhile.
+- condition: template
+  value_template: >-
+    {{ states('input_select.marstek_out_of_service') == name }}
+- if:
+  - condition: template
+    value_template: >-
+      {{ has_value('switch.' ~ unit ~ '_rs485_control_mode') and has_value('select.' ~ unit ~ '_force_mode') }}
+  then:
+  - action: switch.turn_on
+    target:
+      entity_id: switch.{{ unit }}_rs485_control_mode
+    continue_on_error: true
+  - delay:
+      seconds: 1
+  - action: number.set_value
+    target:
+      entity_id: number.{{ unit }}_set_charge_power
+    data:
+      value: 0
+    continue_on_error: true
+  - delay:
+      seconds: 1
+  - action: number.set_value
+    target:
+      entity_id: number.{{ unit }}_set_discharge_power
+    data:
+      value: 0
+    continue_on_error: true
+  - delay:
+      seconds: 1
+  - action: select.select_option
+    target:
+      entity_id: select.{{ unit }}_force_mode
+    data:
+      option: standby
+    continue_on_error: true
+  - wait_template: >-
+      {{ states('select.' ~ unit ~ '_force_mode') | lower == 'standby'
+         and states('sensor.' ~ unit ~ '_ac_power') | float(1000) | abs < 30 }}
+    timeout:
+      seconds: 60
+  - condition: template
+    value_template: >-
+      {{ states('input_select.marstek_out_of_service') == name }}
+  - if:
+    - condition: template
+      value_template: '{{ wait.completed }}'
+    then:
+    - action: persistent_notification.dismiss
+      data:
+        notification_id: marstek_out_of_service
+    else:
+    - action: persistent_notification.create
+      data:
+        notification_id: marstek_out_of_service
+        title: Marstek out of service NOT CONFIRMED
+        message: '{{ name }} has not been confirmed stopped. Check it before working on it.'
+  else:
+  # It cannot be told anything. Unreachable is not the same as off: it carries on with its last command.
+  - if:
+    - condition: template
+      value_template: >-
+        {{ states(claims[0]) | float(0) > 0 or states(claims[1]) | float(0) > 0 }}
+    then:
+    - action: persistent_notification.create
+      data:
+        notification_id: marstek_out_of_service
+        title: Marstek out of service NOT CONFIRMED
+        message: >-
+          {{ name }} is not answering and was last seen running. Check that it is switched off before
+          working on it.
+mode: restart
