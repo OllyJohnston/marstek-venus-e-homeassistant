@@ -31,10 +31,8 @@ views:
         icon: mdi:wrench
         icon_height: 20px
         grid_options:
-          columns: 12
+          columns: 6
           rows: 1
-        card_mod:
-          style: 'ha-card { width: 50%; margin: 0 auto; }'
         show_state: false
         tap_action:
           action: perform-action
@@ -45,7 +43,7 @@ views:
           data:
             unit: marstek_venus_modbus
       grid_options:
-        columns: 12
+        columns: 6
         rows: 1
     - type: conditional
       conditions:
@@ -61,10 +59,8 @@ views:
         icon: mdi:wrench
         icon_height: 20px
         grid_options:
-          columns: 12
+          columns: 6
           rows: 1
-        card_mod:
-          style: 'ha-card { width: 50%; margin: 0 auto; }'
         show_state: false
         tap_action:
           action: perform-action
@@ -75,7 +71,63 @@ views:
           data:
             unit: garage_marstek_battery_b
       grid_options:
-        columns: 12
+        columns: 6
+        rows: 1
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: input_select.marstek_out_of_service
+        state: Neither
+      - condition: state
+        entity: sensor.marstek_serving
+        state: marstek_venus_modbus
+      card:
+        type: button
+        name: Maintenance mode
+        icon: mdi:wrench
+        icon_height: 20px
+        grid_options:
+          columns: 6
+          rows: 1
+        show_state: false
+        tap_action:
+          action: perform-action
+          perform_action: script.marstek_battery_take_out
+          confirmation:
+            text: 'Battery B is not covering the house. Put it into maintenance mode until Return to service? This only stops
+              Home Assistant using it: it does not switch it off.'
+          data:
+            unit: garage_marstek_battery_b
+      grid_options:
+        columns: 6
+        rows: 1
+    - type: conditional
+      conditions:
+      - condition: state
+        entity: input_select.marstek_out_of_service
+        state: Neither
+      - condition: state
+        entity: sensor.marstek_serving
+        state: garage_marstek_battery_b
+      card:
+        type: button
+        name: Maintenance mode
+        icon: mdi:wrench
+        icon_height: 20px
+        grid_options:
+          columns: 6
+          rows: 1
+        show_state: false
+        tap_action:
+          action: perform-action
+          perform_action: script.marstek_battery_take_out
+          confirmation:
+            text: 'Battery A is not covering the house. Put it into maintenance mode until Return to service? This only stops
+              Home Assistant using it: it does not switch it off.'
+          data:
+            unit: marstek_venus_modbus
+      grid_options:
+        columns: 6
         rows: 1
     - type: conditional
       conditions:

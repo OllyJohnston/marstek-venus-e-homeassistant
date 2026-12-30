@@ -45,6 +45,9 @@ actions:
     id: limit_held
   - condition: template
     value_template: '{{ is_number(states(limit)) and states(limit) | float < 1100 }}'
+  # A battery in maintenance reads as unknown temperatures, so its limit falls: not worth a notice.
+  - condition: template
+    value_template: "{{ not is_state('input_select.marstek_out_of_service', 'Battery ' ~ battery) }}"
   then:
   - action: persistent_notification.create
     data:

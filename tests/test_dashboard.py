@@ -30,7 +30,7 @@ for house_only in ("battery_outlook", "predicted_finish", "grid_import_daily", "
                    "marstek_max_discharge", "PC time"):
     check(f"no {house_only}", house_only not in text)
 check("grid line shows export too", "sensor.marstek_grid_w" in text and "sensor.grid_import_power" not in text)
-for wanted in ("name: Failover", "Return to service", "sensor.marstek_total_battery_soc",
+for wanted in ("name: Failover", "name: Maintenance mode", "Return to service", "sensor.marstek_total_battery_soc",
                "sensor.marstek_battery_a_usable_soc", "sensor.marstek_battery_b_usable_soc"):
     check(f"has {wanted}", wanted in text)
 

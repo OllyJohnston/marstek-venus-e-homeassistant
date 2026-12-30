@@ -27,6 +27,9 @@ actions:
        and has_value('number.garage_marstek_battery_b_set_charge_power')
        and has_value('number.garage_marstek_battery_b_set_discharge_power')
        and has_value('number.garage_marstek_battery_b_charge_to_soc') }}
+# One in maintenance is only reconnected: Return to service sets it up.
+- condition: template
+  value_template: "{{ not is_state('input_select.marstek_out_of_service', 'Battery B') }}"
 - action: script.turn_on
   target:
     entity_id: script.marstek_battery_startup

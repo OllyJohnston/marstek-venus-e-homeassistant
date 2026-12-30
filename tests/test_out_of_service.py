@@ -258,5 +258,25 @@ calls = run(alert, dict(values, **{"binary_sensor.marstek_battery_b_usable": "of
 check(any("Neither battery can be used" in n.get("message", "") for n in notices(calls)),
       "the remaining one failing is still reported", str(notices(calls)))
 
+print("\na battery in maintenance that reboots:")
+for name, unit in (("modbus_recovery", A), ("modbus_recovery_b", B)):
+    back = {f"{d}.{unit}_{n}": "1" for d, n in (("switch", "rs485_control_mode"), ("select", "force_mode"),
+            ("number", "max_charge_power"), ("number", "max_discharge_power"), ("number", "set_charge_power"),
+            ("number", "set_discharge_power"), ("number", "charge_to_soc"))}
+    watchdog = load(f"automations/{name}.yaml")
+    for out, expected in ((NAME[unit], False), (NAME[OTHER[unit]], True), ("Neither", True)):
+        actions = [c[0] for c in run(watchdog, {OUT: out, **back})]
+        check("homeassistant.reload_config_entry" in actions, f"{NAME[unit]}, {out} out: still reconnected", str(actions))
+        check(("script.turn_on" in actions) == expected,
+              f"{NAME[unit]}, {out} out: {'set up again' if expected else 'left alone'}", str(actions))
+
+print("\nno 'charging limited' notice for a battery in maintenance:")
+limiter = load("automations/charge_limit.yaml")
+for unit, entity in ((A, "sensor.marstek_charge_limit"), (B, f"sensor.{B}_charge_limit")):
+    for out, expected in ((NAME[unit], False), (NAME[OTHER[unit]], True), ("Neither", True)):
+        calls = run(limiter, {OUT: out, entity: "400"}, id="limit_held", entity_id=entity)
+        check(bool(notices(calls)) == expected,
+              f"{NAME[unit]}, {out} out: {'notified' if expected else 'quiet'}", str(calls))
+
 print("\n" + ("FAILED (%d): %s" % (len(failures), failures) if failures else "ALL PASSED"))
 sys.exit(1 if failures else 0)
