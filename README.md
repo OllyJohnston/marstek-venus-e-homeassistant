@@ -1,6 +1,6 @@
-# Marstek Venus E 3.0 control for Home Assistant (single battery)
+# Marstek Venus E 3.0 control for Home Assistant (one or two batteries)
 
-Automations that run one Marstek Venus E 3.0 (5.12 kWh) over Modbus, with a cheap overnight tariff and solar panels.
+Automations that run one or two Marstek Venus E 3.0 batteries (5.12 kWh each) over Modbus, with a cheap overnight tariff and solar panels. The single-battery version is on the `main` branch.
 
 > **This controls a real battery connected to the mains.** It is one household's setup, shared as is. Read each automation before you enable it, watch the first few days, and check that the power limits suit your wiring and grid approval.
 
@@ -42,19 +42,23 @@ Earlier Venus E models (v1/v2) connect differently, through an RS485 adapter.
 
 **Writing Charge to SoC starts a charge**, even if you write the value it already has, and Force Mode still reads `standby` while it does it. Sending a Force Mode command stops it. If you add your own automations, follow every write with one.
 
-## Second battery (in progress on this branch)
+## Second battery
 
-So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, `modbus_recovery_b` and `circuit_backstop`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` is written for both (the secondary takes the solar, then the primary once the secondary is full (see below); the primary covers the load, and whichever is not in use is stopped first), but that has only been tested in simulation. `overnight_charge` is written for both and likewise only tested in simulation (see below). `free_power_hour` is written for both too, also only tested in simulation (see Free-electricity window). When the primary is down to 12.50 % the `failover` automation hands the house to the secondary until 00:31 (`sensor.marstek_serving` says which is covering it), only if the secondary has more than that. If the secondary then runs down as well, the primary takes the house back, provided overflow has put it to 15.00 %. This is all untested on real batteries, so leave the picker on **A only**.
+The two-battery setup has run on my two units since 30 December 2026, and it is new. Charging and stopping the second battery have been tried on the hardware. A full night with both batteries, failover, taking a battery out of service and charging the second from solar have not yet been seen on real units. The tests run the logic in simulation. Start on **A only**, and watch the first few days after you change it.
+
+So far two batteries are handled by the safety automations (`thermal_watchdog`, `low_charge_warning`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, `modbus_recovery_b` and `circuit_backstop`) and by the start-up routine, which puts the second one under RS485 control and stands it by. `demand_following` handles both: the secondary takes the solar, then the primary once the secondary is full (see below), the primary covers the load, and whichever is not in use is stopped first. `overnight_charge` and `free_power_hour` handle both too (see below and Free-electricity window). When the primary is down to 12.50 % the `failover` automation hands the house to the secondary until 00:31 (`sensor.marstek_serving` says which is covering it), only if the secondary has more than that. If the secondary then runs down as well, the primary takes the house back, provided overflow has put it to 15.00 %.
 
 Solar overflow: when the secondary reaches its Charge to SoC, the surplus charges the primary instead of being exported, and goes back once the secondary reads 2 % under it (below 98 %). `Marstek Battery A Full` and `B Full` in the package remember this across a restart. With both full, the surplus exports, and neither is topped up until one reads below 98 %.
 
 A battery that cannot be used (not answering, or RS485 control off) for 3 minutes hands its jobs to the other one (`Marstek Battery A Usable` and `B Usable` in the package), and `battery_unavailable` notifies you. It gets them back after 5 good minutes. While one is lost, the other never discharges into it if it was last seen charging, and never charges if it was last seen discharging; a battery last seen idle counts as stopped. This covers the daytime loop only: overnight, with the primary lost, the secondary still charges to its own smaller target.
 
-`circuit_backstop` is for two batteries on one circuit: if together they draw more than 1600 W it cuts the one that is not primary, then the primary, and says so in a notification. A battery that drops offline while charging is assumed to draw 1100 W until it is back. It relies on the two `charge claim` sensors in `packages/marstek_control.yaml`. It has only been tested in simulation, and it is a software check, not a substitute for suitable wiring.
+`circuit_backstop` is for two batteries on one circuit: if together they draw more than 1600 W it cuts the one that is not primary, then the primary, and says so in a notification. A battery that drops offline while charging is assumed to draw 1100 W until it is back. It relies on the two `charge claim` sensors in `packages/marstek_control.yaml`. It is a software check, not a substitute for suitable wiring.
 
 `input_select.marstek_primary_override` picks which battery is primary, through `sensor.marstek_primary` and `sensor.marstek_secondary`: **A only** (the default, both roles on the first battery), **A**, **B**, or **Auto**, which swaps them daily at 00:31. `demand_following` reads them, and on **A only** it also stops the second battery if it finds it holding a command.
 
 **Out of service (two batteries).** For maintenance, `scripts/battery_take_out.yaml` takes one battery out and `scripts/battery_return.yaml` brings it back (script ids `marstek_battery_take_out` and `marstek_battery_return`). While one is out, both roles are the other battery, so it covers the house, takes the solar, charges overnight to the one-battery target and runs the free-power window. `automations/out_of_service.yaml` stands the removed battery by and keeps it so. Only one can be out at a time, and it stays out through restarts. **This only stops Home Assistant using the battery. It does not isolate it: switch it off before working on it.**
+
+For a one-press failover, add a dashboard button that runs `script.marstek_battery_take_out` with `unit` set to the battery that `sensor.marstek_serving` names (`marstek_venus_modbus` or `garage_marstek_battery_b`), and another that runs `script.marstek_battery_return`.
 
 Overnight, with two batteries, the primary charges to 100 % (aiming for 04:15) and stays in charge mode until 05:28 to balance. The secondary only takes what the coming day's solar will not fill, up to 50 % (`Marstek Secondary Night Target`). Each battery's Charge to SoC is set to its own target when its charge starts, so it stops there even if Home Assistant does not, and both go back to 100 % straight after the 05:28 stop. After a restart or a dropout, the start-up routine restarts the overnight charge in the cheap window (so each battery is back on its own target) and puts Charge to SoC back to 100 % outside it. Their charge setpoints together stay within 1600 W, with 1100 W at most on each. That limit is in the automation, not in the hardware. On **A only** the charge behaves as with one battery.
 
@@ -66,7 +70,7 @@ Add the second battery as another entry of the integration. The automations expe
 |---|---|
 | `packages/` | Helpers and template sensors, as Home Assistant packages |
 | `automations/` | One automation per file |
-| `scripts/` | The start-up routine for each battery, and the manual calibration charge |
+| `scripts/` | The start-up routine for each battery, the manual calibration charge, and taking a battery out of service and returning it |
 | `tests/` | Python checks that run the templates without Home Assistant |
 
 ## Install
@@ -87,8 +91,8 @@ Add the second battery as another entry of the integration. The automations expe
 
    Also enable any entity in `prerequisites.txt` that your integrations leave disabled.
 4. Restart, then create each automation: new automation, three-dot menu, **Edit in YAML**, paste. Keep the alias, because other automations refer to the entity IDs made from it.
-5. Create the two scripts in `scripts/`, with the IDs `marstek_battery_startup` and `marstek_manual_100_calibration_charge_start`. With one battery, delete the second action from `startup_limits` and skip `modbus_recovery_b`.
-6. Enable the safety automations first (`low_charge_warning`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, and `modbus_recovery_b`, `circuit_backstop` and `battery_unavailable` if you have a second battery), then the rest.
+5. Create the scripts in `scripts/`, with the IDs `marstek_battery_startup` and `marstek_manual_100_calibration_charge_start`, and with two batteries `marstek_battery_take_out` and `marstek_battery_return`. With one battery, delete the second action from `startup_limits` and skip `modbus_recovery_b`.
+6. Enable the safety automations first (`low_charge_warning`, `thermal_watchdog`, `charge_limit`, `meter_failsafe`, `modbus_recovery`, and `modbus_recovery_b`, `circuit_backstop`, `battery_unavailable`, `failover` and `out_of_service` if you have a second battery), then the rest.
 7. Run **Marstek Enable RS485 Control + Device Limits** once by hand (or restart again). Until it has run, RS485 control may be off and nothing will happen.
 
 ## Change these for your home
