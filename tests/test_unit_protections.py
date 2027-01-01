@@ -174,18 +174,27 @@ package = yaml.safe_load((ROOT / 'packages/marstek_control.yaml').read_text(enco
 sensors = {s.get('default_entity_id'): s for block in package['template'] for s in block.get('sensor', [])}
 check(LIMIT['B'] in sensors, f"{LIMIT['B']} is defined")
 if LIMIT['B'] in sensors:
-    def evaluate(unit, lo, hi, inverter):
+    def evaluate(unit, lo, hi, inverter, previous='unknown'):
         prefix = UNITS[unit]
         states = {f'sensor.{prefix}_min_cell_temperature': lo,
                   f'sensor.{prefix}_max_cell_temperature': hi,
                   f'sensor.{prefix}_internal_temperature': inverter}
-        return render(sensors[LIMIT[unit]]['state'], ha.make_ctx(ha.build_state(states)))
+        ctx = ha.make_ctx(ha.build_state(states))
+        ctx['this'] = ha.St(previous)
+        return render(sensors[LIMIT[unit]]['state'], ctx)
 
     grid = [(lo, hi, inv) for lo in ('-1', '0', '4.9', '5', 'unavailable')
             for hi in ('10', '48', '49') for inv in ('30', '65', '66', 'unknown')]
     differ = [g for g in grid if evaluate('A', *g) != evaluate('B', *g)]
     check(not differ, f'same limit for the same temperatures ({len(grid)} cases)', str(differ[:3]))
     check(evaluate('B', '10', '12', '30') == 1100, 'warm B allows 1100 W, read from B sensors')
+    # (coldest cell, limit before this reading, limit now): a held limit needs 5.5 °C to lift.
+    for unit in ('A', 'B'):
+        for lo, previous, want in (('4.9', '1100', 400), ('5', '400', 400), ('5.4', '400', 400),
+                                   ('5.5', '400', 1100), ('5', '1100', 1100), ('5.2', '0', 400),
+                                   ('5.2', 'unknown', 1100), ('-0.1', '400', 0)):
+            got = evaluate(unit, lo, '10', '30', previous)
+            check(got == want, f'{unit}: {lo} °C after {previous} W gives {want} W', str(got))
 
 print()
 if fails:

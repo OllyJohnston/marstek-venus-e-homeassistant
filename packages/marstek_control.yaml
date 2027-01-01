@@ -264,7 +264,7 @@ template:
     state: '{% set lo = states(''sensor.marstek_venus_modbus_min_cell_temperature'') %}{% set hi = states(''sensor.marstek_venus_modbus_max_cell_temperature'')
       %}{% set inv = states(''sensor.marstek_venus_modbus_internal_temperature'') %}{% if not (is_number(lo)
       and is_number(hi) and is_number(inv)) %}400{% elif lo|float < 0 or hi|float > 48 or inv|float >
-      65 %}0{% elif lo|float < 5 %}400{% else %}1100{% endif %}'
+      65 %}0{% elif lo|float < 5 or (lo|float < 5.5 and this.state in [''400'', ''0'']) %}400{% else %}1100{% endif %}'
   - name: Marstek Battery B charge limit
     default_entity_id: sensor.garage_marstek_battery_b_charge_limit
     unique_id: garage_marstek_battery_b_charge_limit
@@ -273,7 +273,7 @@ template:
     state: '{% set lo = states(''sensor.garage_marstek_battery_b_min_cell_temperature'') %}{% set hi = states(''sensor.garage_marstek_battery_b_max_cell_temperature'')
       %}{% set inv = states(''sensor.garage_marstek_battery_b_internal_temperature'') %}{% if not (is_number(lo)
       and is_number(hi) and is_number(inv)) %}400{% elif lo|float < 0 or hi|float > 48 or inv|float >
-      65 %}0{% elif lo|float < 5 %}400{% else %}1100{% endif %}'
+      65 %}0{% elif lo|float < 5 or (lo|float < 5.5 and this.state in [''400'', ''0'']) %}400{% else %}1100{% endif %}'
 - binary_sensor:
   # Whether Battery A can be driven. The delays ride out a dropout and test a return: out after
   # 3 minutes, back after 5. One that returns reading standby must not be drawing or feeding power.
