@@ -36,6 +36,10 @@ input_text:
   marstek_failover_latch:
     name: Marstek Failover Latch
     icon: mdi:battery-alert
+  # Who is primary today, decided at 00:31 as "day:battery", with ":cold" when it kept its turn.
+  marstek_primary_today:
+    name: Marstek Primary Today
+    icon: mdi:snowflake-thermometer
 input_select:
   marstek_primary_override:
     name: Marstek Primary Override
@@ -216,7 +220,14 @@ template:
       {% else %}
         {% set pick = states('input_select.marstek_primary_override') %}
         {% set b_day = (now() - timedelta(minutes=31)).toordinal() % 2 == 1 %}
-        {{ 'garage_marstek_battery_b' if pick == 'B' or (pick == 'Auto' and b_day) else 'marstek_venus_modbus' }}
+        {% set held = states('input_text.marstek_primary_today').split(':') %}
+        {% set day = (now() - timedelta(minutes=31)).toordinal() %}
+        {% if pick == 'Auto' and held[0] == day | string
+              and held[1:2] | select('in', ['marstek_venus_modbus', 'garage_marstek_battery_b']) | list %}
+          {{ held[1] }}
+        {% else %}
+          {{ 'garage_marstek_battery_b' if pick == 'B' or (pick == 'Auto' and b_day) else 'marstek_venus_modbus' }}
+        {% endif %}
       {% endif %}
   - name: Marstek Secondary
     default_entity_id: sensor.marstek_secondary

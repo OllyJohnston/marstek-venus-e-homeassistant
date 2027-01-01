@@ -1,0 +1,83 @@
+# A battery too cold to charge fully misses its turn as primary. Two batteries, picker on Auto.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek Primary: Skip A Cold Battery'
+description: >-
+  Decided once, at 00:31: if the battery due to be primary cannot reach 100 % by 05:15 and the
+  other can do better, the other stays primary until the next day. The estimate takes each
+  battery's charge, coldest cell, charge limit and Max Charge Power, and assumes a limited unit
+  warms by 0.4 degrees an hour. With a reading missing, the normal schedule applies.
+triggers:
+- trigger: time
+  at: '00:31:10'
+variables:
+  units:
+  - marstek_venus_modbus
+  - garage_marstek_battery_b
+  charge_limit_sensors:
+    marstek_venus_modbus: sensor.marstek_charge_limit
+    garage_marstek_battery_b: sensor.garage_marstek_battery_b_charge_limit
+  names:
+    marstek_venus_modbus: Battery A
+    garage_marstek_battery_b: Battery B
+  # 00:32 to 05:15.
+  window_hours: 4.72
+  # Where the charge limit releases, and how fast a battery held at it warms. Measured at 400 W on two nights (0.3 and 0.7).
+  release_temperature: 5.5
+  warming_per_hour: 0.4
+  # The day that started at 00:31, as the failover latch counts it.
+  day: '{{ (now() - timedelta(minutes=31)).toordinal() }}'
+  scheduled: '{{ units[1] if day | int % 2 == 1 else units[0] }}'
+  other: '{{ units[0] if scheduled == units[1] else units[1] }}'
+  # The charge each could reach, scheduled first; -1 if it cannot be told. The rate in per cent
+  # an hour is the overnight charge's own: (watts - 108) / 50.
+  reach: >-
+    {% set ns = namespace(out=[]) %}
+    {% for unit in [scheduled, other] %}
+      {% set soc = states('sensor.' ~ unit ~ '_battery_soc') %}
+      {% set temp = states('sensor.' ~ unit ~ '_min_cell_temperature') %}
+      {% set limit = states(charge_limit_sensors[unit]) %}
+      {% if not (is_number(soc) and is_number(temp) and is_number(limit)) %}
+        {% set ns.out = ns.out + [-1] %}
+      {% elif limit | float <= 0 %}
+        {% set ns.out = ns.out + [soc | float] %}
+      {% else %}
+        {% set most = states('number.' ~ unit ~ '_max_charge_power') | float(1100) %}
+        {% set held = limit | float <= 400 %}
+        {% set cold = [[(release_temperature - temp | float) / warming_per_hour, 0] | max, window_hours] | min
+                      if held else 0 %}
+        {% set slow = [limit | float, most] | min %}
+        {% set fast = [1100 if held else limit | float, most] | min %}
+        {% set gain = cold * (slow - 108) / 50 + (window_hours - cold) * (fast - 108) / 50 %}
+        {% set ns.out = ns.out + [[soc | float + gain, 100] | min | round(1)] %}
+      {% endif %}
+    {% endfor %}
+    {{ ns.out }}
+  swap: '{{ 0 <= reach[0] < 100 and reach[1] > reach[0] }}'
+  chosen: '{{ other if swap else scheduled }}'
+conditions:
+- condition: template
+  value_template: >-
+    {{ is_state('input_select.marstek_primary_override', 'Auto')
+       and states('input_select.marstek_out_of_service') not in ['Battery A', 'Battery B'] }}
+actions:
+- action: input_text.set_value
+  target:
+    entity_id: input_text.marstek_primary_today
+  data:
+    value: "{{ day }}:{{ chosen }}{{ ':cold' if swap else '' }}"
+- if:
+  - condition: template
+    value_template: '{{ swap }}'
+  then:
+  - action: persistent_notification.create
+    data:
+      notification_id: marstek_cold_turn
+      title: Marstek cold battery
+      message: >-
+        {{ names[scheduled] }} is too cold to charge fully (about {{ reach[0] | round | int }}% by
+        05:15), so {{ names[other] }} stays primary today.
+  else:
+  - action: persistent_notification.dismiss
+    data:
+      notification_id: marstek_cold_turn
+mode: single
