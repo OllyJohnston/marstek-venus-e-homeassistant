@@ -85,15 +85,20 @@ w.set(B, soc=50)
 w.fire(clock(4, 40))
 check(w.get(B, "mode") == "charge" and w.get(B, "charge_w") == 400, "it stays in charge at 400 W to hold",
       f"{w.get(B, 'mode')} {w.get(B, 'charge_w')}")
-check("secondary_reached" not in template_triggers(w, clock(4, 40)), "and is not stood down at the target")
-w.set(B, mode="standby", charge_w=0, soc=49.8)
-w.fire(clock(4, 50))
-check(w.charging(B), "found in standby 0.2 % under: charged again", str(w.wrote_to(B)))
 w.set(B, soc=51)
-check("secondary_reached" in template_triggers(w, clock(5, 0)), "1 % over, its own trigger fires")
-check("target_reached" not in template_triggers(w, clock(5, 0)), "the primary's trigger does not")
-w.fire(clock(5, 0), "secondary_reached")
-check(w.get(B, "mode") == "standby" and w.get(B, "charge_w") == 0, "a unit that charges past it is stood down")
+w.fire(clock(5, 0))
+check(w.get(B, "mode") == "charge" and w.wrote_to(B) == [], "1 % over: still held in charge, nothing written to it",
+      str(w.wrote_to(B)))
+w.set(B, soc=60)
+w.fire(clock(5, 20))
+check(w.get(B, "mode") == "charge" and w.wrote_to(B) == [], "and 10 % over: still held, nothing written to it",
+      str(w.wrote_to(B)))
+w.set(B, mode="standby", charge_w=0, soc=50)
+w.fire(clock(5, 25))
+check(w.charging(B), "found in standby at its target: charged again to hold", str(w.wrote_to(B)))
+w.set(B, mode="standby", charge_w=0, soc=49.8)
+w.fire(clock(5, 26))
+check(w.charging(B), "found in standby 0.2 % under: charged again", str(w.wrote_to(B)))
 check(w.charging(A), "the primary carries on")
 
 print("\n  primary full, holding to balance:")
@@ -190,7 +195,7 @@ for unit, other in ((A, B), (B, A)):
           f"cutoff: {NAMES[unit]} refusing still stops {NAMES[other]}")
     check(w.get(unit, "mode") == "standby", f"cutoff: {NAMES[unit]} is still sent standby")
 
-print("\n  05:28 stops the charge, then puts every Charge to SoC back to 100 before the tariff changes:")
+print("\n  05:28 sets every Charge to SoC to 100 first, then stops the charge, before the tariff changes:")
 STOP = ["0", "0", "standby"]
 for primary, secondary in ((A, B), (B, A)):
     tag = f"{NAMES[secondary]} secondary"
@@ -198,10 +203,10 @@ for primary, secondary in ((A, B), (B, A)):
     w.fire(clock(0, 32))
     w.fire(clock(5, 28), "safety_cutoff")
     check(w.get(secondary, "ceiling") == 100, f"{tag}: from its 50 % target to 100", str(w.get(secondary, "ceiling")))
-    check([x[2] for x in w.wrote_to(secondary)] == STOP + ["100", "standby"], f"{tag}: stopped, restored, stood by",
-          str(w.wrote_to(secondary)))
-    check([x[2] for x in w.wrote_to(primary)] == STOP, f"{tag}: the primary, already at 100, is only stopped",
-          str(w.wrote_to(primary)))
+    check([x[2] for x in w.wrote_to(secondary)] == ["100", "standby"] + STOP,
+          f"{tag}: Charge to SoC 100, stood by, then the power is stopped and stood by", str(w.wrote_to(secondary)))
+    check([x[2] for x in w.wrote_to(primary)] == ["100", "standby"] + STOP,
+          f"{tag}: the primary the same: 100, stood by, then stopped and stood by", str(w.wrote_to(primary)))
     check(not w.charging(A) and not w.charging(B), f"{tag}: both idle")
     check(float(w.values[RECORD]) == 0, f"{tag}: the power record reads 0", w.values[RECORD])
     w.fire(clock(5, 29), "ceiling_restore")
@@ -275,7 +280,6 @@ w.set(B, mode="standby")
 w.fire(clock(0, 32))
 check(w.charging(A) and w.wrote_to(B) == [], "A only: B is never written when idle")
 check(w.get(A, "ceiling") == 70, "A only: Charge to SoC is the overnight target, as before")
-check("secondary_reached" not in template_triggers(w, clock(3, 0)), "A only: the secondary trigger never fires")
 w.set(B, mode="charge", charge_w=500)
 w.fire(clock(1, 0))
 check(w.get(B, "mode") == "standby" and w.get(B, "charge_w") == 0, "picker back to A only mid-night: B is stopped")

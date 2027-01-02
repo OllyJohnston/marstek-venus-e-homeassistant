@@ -44,10 +44,13 @@ def problems(path):
             # the Force Mode of the same battery
             mode = target(step).replace('number.', 'select.', 1).replace(REGISTER, '_force_mode')
             modes = [s['data']['option'] for s in steps[i + 1:] if target(s) == mode]
+            # a zero charge setpoint after it, in the same steps, stops the charge just started
+            power = target(step).replace(REGISTER, '_set_charge_power')
+            zeroed = any(target(s) == power and str(s['data']['value']) == '0' for s in steps[i + 1:])
             where = f"write of {step['data']['value']!r}"
             if not modes:
                 found.append(f'{where} has no Force Mode command after it')
-            elif modes[0] != 'charge' and not guarded:
+            elif modes[0] != 'charge' and not guarded and not zeroed:
                 found.append(f'{where} can happen when the battery should be idle')
     return found
 
