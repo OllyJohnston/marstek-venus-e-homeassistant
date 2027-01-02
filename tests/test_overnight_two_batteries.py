@@ -82,10 +82,18 @@ print("\n  secondary reaching its target:")
 w = World()
 w.fire(clock(0, 32))
 w.set(B, soc=50)
-check("secondary_reached" in template_triggers(w, clock(3, 0)), "its own trigger fires")
-check("target_reached" not in template_triggers(w, clock(3, 0)), "the primary's trigger does not")
-w.fire(clock(3, 0), "secondary_reached")
-check(w.get(B, "mode") == "standby" and w.get(B, "charge_w") == 0, "the secondary stands down")
+w.fire(clock(4, 40))
+check(w.get(B, "mode") == "charge" and w.get(B, "charge_w") == 400, "it stays in charge at 400 W to hold",
+      f"{w.get(B, 'mode')} {w.get(B, 'charge_w')}")
+check("secondary_reached" not in template_triggers(w, clock(4, 40)), "and is not stood down at the target")
+w.set(B, mode="standby", charge_w=0, soc=49.8)
+w.fire(clock(4, 50))
+check(w.charging(B), "found in standby 0.2 % under: charged again", str(w.wrote_to(B)))
+w.set(B, soc=51)
+check("secondary_reached" in template_triggers(w, clock(5, 0)), "1 % over, its own trigger fires")
+check("target_reached" not in template_triggers(w, clock(5, 0)), "the primary's trigger does not")
+w.fire(clock(5, 0), "secondary_reached")
+check(w.get(B, "mode") == "standby" and w.get(B, "charge_w") == 0, "a unit that charges past it is stood down")
 check(w.charging(A), "the primary carries on")
 
 print("\n  primary full, holding to balance:")
@@ -304,7 +312,7 @@ def night(primary, secondary, soc_primary, soc_secondary, target=50, cap=1100):
         if full_at is None and w.get(primary, "soc") >= 100:
             full_at = now
         now += dt.timedelta(minutes=1)
-    holding = w.charging(primary)
+    holding = w.charging(primary) and (target == 0 or w.charging(secondary))
     w.fire(now, "safety_cutoff")
     return w, full_at, holding, broken + w.broken
 
@@ -318,7 +326,7 @@ for label, soc_p, soc_s, full_by in (("from 12 and 12 %", 12, 12, clock(5, 0)),
         tag = f"{label}, {NAMES[primary]} primary"
         check(full_at is not None and full_at <= full_by, f"{tag}: primary full by {full_by:%H:%M}",
               full_at.strftime("%H:%M") if full_at else f"{w.get(primary, 'soc')} %")
-        check(holding, f"{tag}: and still in charge at the cutoff")
+        check(holding, f"{tag}: both still in charge at the cutoff")
         check(50 <= w.get(secondary, "soc") <= 51, f"{tag}: secondary stops at 50 %", str(w.get(secondary, "soc")))
         check(not broken, f"{tag}: limits held on every write", str(broken[:3]))
         check(w.get(primary, "ceiling") == 100 and w.get(secondary, "ceiling") == 100
@@ -342,7 +350,7 @@ sensors = [e for block in yaml.load(FORECAST, Loader=Loader)["template"]
            for e in block.get("sensor", []) if e["name"] == "Marstek Secondary Night Target"]
 check(len(sensors) == 1, "the package defines it")
 if sensors:
-    for gain, wanted in (("0", 50), ("2.5", 50), ("4", 20), ("6", 0), ("unavailable", 50)):
+    for gain, wanted in (("0", 60), ("2", 60), ("2.5", 50), ("4", 20), ("6", 0), ("unavailable", 60)):
         ctx = ha.make_ctx(ha.build_state({"sensor.marstek_expected_battery_gain": gain}))
         got = render(sensors[0]["state"], ctx)
         check(got == wanted, f"{gain} kWh of forecast solar gives {wanted} %", str(got))

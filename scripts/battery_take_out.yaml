@@ -2,6 +2,7 @@
 alias: Marstek Battery Take Out Of Service
 description: >-
   Stands a battery by and hands its jobs to the other until it is returned. Only one can be out.
+  After Failover it returns by itself at 00:30.
 mode: single
 fields:
   unit:
@@ -15,6 +16,12 @@ fields:
           value: marstek_venus_modbus
         - label: Battery B
           value: garage_marstek_battery_b
+  failover:
+    name: Return by itself
+    description: On for the Failover button; off for maintenance.
+    default: false
+    selector:
+      boolean:
 sequence:
 - variables:
     name: "{{ 'Battery B' if unit == 'garage_marstek_battery_b' else 'Battery A' }}"
@@ -31,6 +38,17 @@ sequence:
       title: Marstek battery NOT taken out
       message: A calibration charge is running. Finish or cancel it first.
   else:
+  - if:
+    - condition: template
+      value_template: '{{ failover | default(false) }}'
+    then:
+    - action: input_boolean.turn_on
+      target:
+        entity_id: input_boolean.marstek_failover_auto_return
+    else:
+    - action: input_boolean.turn_off
+      target:
+        entity_id: input_boolean.marstek_failover_auto_return
   - action: input_select.select_option
     target:
       entity_id: input_select.marstek_out_of_service

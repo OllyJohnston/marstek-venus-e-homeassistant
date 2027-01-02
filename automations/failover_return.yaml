@@ -1,0 +1,19 @@
+# Returns a battery taken out by the Failover button. Two batteries.
+# Paste into a new automation (Edit in YAML).
+alias: 'Marstek Failover: Return Overnight'
+description: >-
+  At 00:30 a battery taken out by Failover goes back into service, in time for the cold-battery check
+  and the overnight charge. One in Maintenance mode stays out. A battery that is not answering stays
+  out, with a notification, and is tried again the next night.
+triggers:
+- trigger: time
+  at: '00:30:00'
+conditions:
+- condition: state
+  entity_id: input_boolean.marstek_failover_auto_return
+  state: 'on'
+- condition: template
+  value_template: "{{ states('input_select.marstek_out_of_service') in ['Battery A', 'Battery B'] }}"
+actions:
+- action: script.marstek_battery_return
+mode: single

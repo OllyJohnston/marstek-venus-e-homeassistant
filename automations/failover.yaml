@@ -2,7 +2,7 @@
 # Paste into a new automation (Edit in YAML).
 alias: 'Marstek Failover: Primary Empty'
 description: >-
-  Records which battery is down to 12.50 %, so that the other covers the house from then until
+  Records which battery is down to 13.00 % (it stops supplying below that), so that the other covers the house from then until
   00:31. The secondary takes over from the primary. The primary takes the house back if solar
   overflow has put it to 15.00 % by the time the secondary runs down. Does nothing with one
   battery, or if the other has no more to give.
@@ -26,8 +26,8 @@ triggers:
        and not is_state({'marstek_venus_modbus': 'binary_sensor.marstek_battery_a_usable',
                          'garage_marstek_battery_b': 'binary_sensor.marstek_battery_b_usable'}
                         .get(spare, ''), 'off')
-       and is_number(soc) and soc | float <= 12.5
-       and is_number(other) and (other | float >= 15 if ran_down else other | float > 12.5) }}
+       and is_number(soc) and soc | float <= 13
+       and is_number(other) and (other | float >= 15 if ran_down else other | float > 13) }}
 # A restart, or the roles swapping onto an empty battery, raises no new edge.
 - trigger: time_pattern
   minutes: /1
@@ -36,7 +36,7 @@ conditions:
   value_template: *empty
 actions:
 - delay:
-    seconds: 60
+    seconds: 10
 - if:
   - condition: template
     value_template: *empty

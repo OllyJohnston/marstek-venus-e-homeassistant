@@ -34,6 +34,28 @@ for wanted in ("name: Failover", "name: Maintenance mode", "Return to service", 
                "sensor.marstek_battery_a_usable_soc", "sensor.marstek_battery_b_usable_soc"):
     check(f"has {wanted}", wanted in text)
 
+
+
+def take_outs(node, button=None):
+    """(button name, data, confirmation) of every take-out button."""
+    if isinstance(node, dict):
+        action = node.get("tap_action", {})
+        if action.get("perform_action") == "script.marstek_battery_take_out":
+            yield node["name"], action["data"], action["confirmation"]["text"]
+        for value in node.values():
+            yield from take_outs(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from take_outs(value)
+
+
+buttons = list(take_outs(board))
+check("four take-out buttons", len(buttons) == 4)
+for name, data, asked in buttons:
+    failover = name == "Failover"
+    check(f"{name} {data['unit']} marked for auto return only if Failover", data.get("failover", False) is failover)
+    check(f"{name} {data['unit']} says when it comes back", ("00:30" in asked) is failover)
+
 sensors = {e["name"]: e for block in package["template"] for e in block["sensor"]}
 readings = {
     "sensor.marstek_venus_modbus_battery_soc": "100", "sensor.garage_marstek_battery_b_battery_soc": "56",

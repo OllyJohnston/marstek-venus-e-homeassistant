@@ -4,7 +4,7 @@ alias: 'Marstek: Overnight TOU Charge'
 description: >-
   Cheap-rate charge at the lowest power that reaches the target in time. One battery charges to the
   overnight target. With two, the primary charges to 100% and holds to balance, the secondary charges to
-  its own smaller target, and their setpoints together stay within the circuit limit.
+  its own smaller target and holds there, and their setpoints together stay within the circuit limit.
 triggers:
 - trigger: time
   at: 00:32:00
@@ -30,13 +30,13 @@ triggers:
        and states('sensor.' ~ p ~ '_battery_soc') | float(0)
            >= states('sensor.marstek_overnight_target_soc') | float(100) }}
   id: target_reached
-# Two batteries: the secondary has reached its own target.
+# Two batteries: the secondary has gone past its own target, which its Charge to SoC should prevent.
 - trigger: template
   value_template: >-
     {% set p = states('sensor.marstek_primary') %}
     {% set s = states('sensor.marstek_secondary') %}
     {{ p != s and states('sensor.' ~ s ~ '_battery_soc') | float(0)
-       >= states('sensor.marstek_secondary_night_target') | float(100) }}
+       >= states('sensor.marstek_secondary_night_target') | float(100) + 1 }}
   id: secondary_reached
 - trigger: time
   at: 05:28:00
@@ -111,7 +111,7 @@ actions:
                            'ceiling': [target | int(100), 12] | max,
                            'watts': [own, room] | min,
                            'room': room,
-                           'hold_full': full,
+                           'hold': paired,
                            'reached_id': 'secondary_reached' if second else 'target_reached',
                            'usable': usable}] + ns.plan %}
       {% endfor %}
@@ -215,7 +215,7 @@ actions:
       - conditions:
         - condition: template
           value_template: >-
-            {{ repeat.item.target < 100 and soc >= repeat.item.target
+            {{ repeat.item.target < 100 and soc >= repeat.item.target + (1 if repeat.item.hold else 0)
                and (trigger.id == repeat.item.reached_id or (in_cheap_window and mode != 'standby')) }}
         sequence:
         - action: number.set_value
@@ -244,13 +244,14 @@ actions:
           data:
             option: standby
           continue_on_error: true
-      # Start, or resume, unless the other battery is still discharging.
+      # Start, or resume, unless the other battery is still discharging. One battery of two resumes
+      # whenever it is under its target, so that it is still held in charge at the 05:28 stop.
       - conditions:
         - condition: template
           value_template: >-
             {{ in_cheap_window and mode != 'charge' and (
                  repeat.item.target >= 100 or soc <= repeat.item.target - 2
-                 or (soc < repeat.item.target and now() < today_at('01:00')))
+                 or (soc < repeat.item.target and (repeat.item.hold or now() < today_at('01:00'))))
                and not (paired
                         and is_state('switch.' ~ repeat.item.other ~ '_rs485_control_mode', 'on')
                         and states('select.' ~ repeat.item.other ~ '_force_mode') | lower == 'discharge') }}
@@ -318,12 +319,12 @@ actions:
           data:
             value: '{{ watts + other_w }}'
           continue_on_error: true
-      # Follow the rate. A full primary drops to the floor and stays in charge mode to balance.
+      # Follow the rate. One of two at its target drops to the floor and stays in charge mode.
       - conditions:
         - condition: template
           value_template: >-
             {{ in_cheap_window and mode == 'charge'
-               and (soc < repeat.item.target or repeat.item.hold_full)
+               and (soc < repeat.item.target or repeat.item.hold)
                and ((setpoint - watts) | abs >= 60 or setpoint > repeat.item.room
                     or setpoint + other_w > circuit_limit_w) }}
         sequence:

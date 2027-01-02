@@ -13,6 +13,7 @@ from world import World as TwoBatteries
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = "input_select.marstek_out_of_service"
+AUTO = "input_boolean.marstek_failover_auto_return"
 NAME = {A: "Battery A", B: "Battery B"}
 OTHER = {A: B, B: A}
 CALIBRATING = "input_boolean.marstek_battery_calibration_active"
@@ -228,8 +229,10 @@ def script(name, values, **fields):
 
 for out in (A, B):
     base = {OUT: "Neither", CALIBRATING: "off"}
-    got = script("battery_take_out", base, unit=out)
-    check(got == [("input_select.select_option", OUT, {"option": NAME[out]})], f"{NAME[out]} can be taken out", str(got))
+    for fields, marker, why in (({}, "off", "Maintenance mode"), ({"failover": True}, "on", "Failover")):
+        got = script("battery_take_out", base, unit=out, **fields)
+        check(got == [(f"input_boolean.turn_{marker}", AUTO, {}), ("input_select.select_option", OUT, {"option": NAME[out]})],
+              f"{NAME[out]} can be taken out by {why}, marked {marker}", str(got))
 got = script("battery_take_out", {OUT: "Battery B", CALIBRATING: "off"}, unit=A)
 check(got is not None and not device(got), "not while the other is already out", str(got))
 got = script("battery_take_out", {OUT: "Neither", CALIBRATING: "on"}, unit=A)
@@ -239,8 +242,23 @@ got = script("battery_return", ready)
 check(got is not None and [c[0] for c in got[:2]] == ["script.marstek_battery_startup", "input_select.select_option"]
       and got[0][2] == {"unit": A} and got[1][2] == {"option": "Neither"},
       "return: set up again first, then back in service", str(got))
+check(("input_boolean.turn_off", AUTO, {}) in (got or []), "return clears the Failover mark", str(got))
 got = script("battery_return", {OUT: "Battery A"})
 check(got is not None and not device(got) and len(notices(got)) == 1, "not while it is still switched off", str(got))
+
+print("\nFailover returns by itself, Maintenance mode does not:")
+check(AUTO.split(".")[1] in PACKAGE["input_boolean"] and "initial" not in PACKAGE["input_boolean"][AUTO.split(".")[1]],
+      "the mark exists and survives a restart")
+path = ROOT / "automations/failover_return.yaml"
+BACK = load("automations/failover_return.yaml") if path.exists() else {"triggers": [], "actions": []}
+check([str(t.get("at")) for t in BACK["triggers"]] == ["00:30:00"],
+      "at 00:30: after the loop stops, before the 00:31:10 cold check and the 00:32 charge", str(BACK["triggers"]))
+for label, values, want in (("after Failover", {OUT: "Battery A", AUTO: "on"}, True),
+                            ("in Maintenance mode", {OUT: "Battery A", AUTO: "off"}, False),
+                            ("with nothing out", {OUT: "Neither", AUTO: "on"}, False)):
+    calls = run(BACK, values) if path.exists() and allowed(BACK, values) else []
+    check(bool([c for c in calls if c[0] == "script.marstek_battery_return"]) is want,
+          f"{label}: {'returned' if want else 'left alone'}", str(calls))
 
 print("\nother writers:")
 STARTUP = load("scripts/battery_startup.yaml")

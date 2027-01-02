@@ -38,10 +38,11 @@ views:
           action: perform-action
           perform_action: script.marstek_battery_take_out
           confirmation:
-            text: 'Battery A is live. Put it on standby and Battery B takes over? This only stops Home Assistant using it:
+            text: 'Battery A is live. Put it on standby and Battery B takes over? It returns by itself at 00:30. This only stops Home Assistant using it:
               switch it off before working on it.'
           data:
             unit: marstek_venus_modbus
+            failover: true
       grid_options:
         columns: 6
         rows: 1
@@ -66,10 +67,11 @@ views:
           action: perform-action
           perform_action: script.marstek_battery_take_out
           confirmation:
-            text: 'Battery B is live. Put it on standby and Battery A takes over? This only stops Home Assistant using it:
+            text: 'Battery B is live. Put it on standby and Battery A takes over? It returns by itself at 00:30. This only stops Home Assistant using it:
               switch it off before working on it.'
           data:
             unit: garage_marstek_battery_b
+            failover: true
       grid_options:
         columns: 6
         rows: 1

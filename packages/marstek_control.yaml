@@ -1,5 +1,9 @@
 # Helpers and sensors the automations need.
 input_boolean:
+  # Set by the Failover button: the battery taken out returns by itself overnight.
+  marstek_failover_auto_return:
+    name: Marstek Failover Auto Return
+    icon: mdi:battery-arrow-up
   marstek_battery_calibration_active:
     name: Marstek Battery Calibration Active
     icon: mdi:battery-sync

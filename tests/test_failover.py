@@ -1,7 +1,7 @@
 """An orderly switch to the secondary when the primary is nearly empty.
 
 `sensor.marstek_serving` names the battery that covers the house: the primary, or the secondary
-once today's latch says the primary reached 12.50 %. The demand loop's side of the handover is
+once today's latch says the primary reached 13.00 %. The demand loop's side of the handover is
 in test_demand_two_batteries.py.
 """
 import datetime as dt
@@ -100,17 +100,17 @@ def latches(day=7, unit=A):
 print("\nwhen the latch is set:")
 for unit in (A, B):
     wrote, waited = fire(primary=unit)
-    check(wrote == latches(unit=unit) and waited >= 60,
-          f"primary {NAMES[unit]} at 12.4 % for 60 s", f"{wrote} after {waited:.0f} s")
-for soc, want in (("12.50", True), ("12.51", False), ("12.6", False), ("11.2", True),
+    check(wrote == latches(unit=unit) and 10 <= waited <= 30,
+          f"primary {NAMES[unit]} at 12.4 % for 10 s", f"{wrote} after {waited:.0f} s")
+for soc, want in (("13.00", True), ("12.9", True), ("13.01", False), ("13.1", False), ("11.2", True),
                   ("unavailable", False), ("unknown", False)):
     wrote, _ = fire(soc=soc)
     check(bool(wrote) is want, f"primary at {soc}: {'latched' if want else 'not latched'}", str(wrote))
-for other, want in (("12.5", False), ("12.0", False), ("12.6", True), ("unavailable", False)):
+for other, want in (("13.0", False), ("12.0", False), ("13.1", True), ("unavailable", False)):
     wrote, _ = fire(other=other)
     check(bool(wrote) is want, f"secondary at {other}: {'latched' if want else 'primary carries on'}", str(wrote))
 check(fire(secondary=A)[0] == [], "A only: nothing to switch to")
-check(fire(then={f"sensor.{A}_battery_soc": "13.0"})[0] == [], "recovered within the 60 s: not latched")
+check(fire(then={f"sensor.{A}_battery_soc": "13.1"})[0] == [], "recovered within the 10 s: not latched")
 check(fire(latch=key(7, A), soc="60", other="12.4")[0] == [], "switched and well charged: nothing written")
 check(fire(latch=key(6, A))[0] == latches(), "yesterday's latch does not count")
 
